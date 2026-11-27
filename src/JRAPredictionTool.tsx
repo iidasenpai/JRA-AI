@@ -1,3 +1,4 @@
+import {importMarketCollection,restoreMarketHistory,marketDue,marketReadiness} from './jraMarket';
 import {validateRunningTrend,prepareRunningTrend} from './runningTrend';
 import {RunningTrendPanel} from './RunningTrendPanel';
 import {buildHorseArchive,mergeArchiveHistory} from './horseArchive';
@@ -338,6 +339,18 @@ export default function JRAPredictionTool() {
   const [runningTrendOn,setRunningTrendOn]=useState(false);
   const [runningTrendMessage,setRunningTrendMessage]=useState("");
   const importRunningTrend=()=>{const input=document.createElement("input");input.type="file";input.accept=".json,application/json";input.onchange=async()=>{try{const data=validateRunningTrend(JSON.parse(await input.files[0].text()));setRunningTrend(data);setRunningTrendOn(false);setRunningTrendMessage("読み込みました。根拠と条件を確認して反映をオンにできます。");}catch(e){setRunningTrendMessage(e.message||"読み込みに失敗しました");}};input.click();};
+  const [marketHistory,setMarketHistory]=useState<any[]>([]);
+  const [marketReady,setMarketReady]=useState(false);
+  const [marketMessage,setMarketMessage]=useState('');
+  const marketImportLock=useRef(false);
+  useEffect(()=>{(async()=>{try{const v=await window.storage.get('jra-market-history');setMarketHistory(v?.value?restoreMarketHistory(JSON.parse(v.value)):[]);setMarketReady(true);}catch(e){setMarketMessage('市場履歴を復元できません。再起動またはバックアップ復元をしてください。既存履歴への追記は停止しています。');}})();},[]);
+  const importMarketFile=()=>{
+    const input=document.createElement('input');input.type='file';input.accept='.json,application/json';
+    input.onchange=async()=>{if(!input.files?.[0]||marketImportLock.current||!marketReady)return;marketImportLock.current=true;
+      try{const data=JSON.parse(await input.files[0].text());const result=importMarketCollection(marketHistory,data,savedRaces);const next=result.history;if(next.length!==marketHistory.length)await window.storage.set('jra-market-history',JSON.stringify(next));setMarketHistory(next);setMarketMessage(result.report.map(r=>`${r.label}：${r.status==='rejected'?'拒否':r.status==='duplicate'?'保存済み':'追加'} — ${r.reason}`).join('\n'));}catch(e){setMarketMessage(e.message||'市場データを取り込めませんでした');}finally{marketImportLock.current=false;}};input.click();
+  };
+  const [marketClock,setMarketClock]=useState(Date.now());
+  useEffect(()=>{const timer=setInterval(()=>setMarketClock(Date.now()),30000);return()=>clearInterval(timer);},[]);
   const [sourceCollection,setSourceCollection]=useState<any[]>([]);
   const [bulkSaving,setBulkSaving]=useState(false);
   const bulkSaveLock=useRef(false);
@@ -519,6 +532,7 @@ export default function JRAPredictionTool() {
   };
 
   const exportFullBackup = () => {
+    if(!marketReady){flash("市場履歴の復元が完了していません。バックアップ作成を停止しました");return;}
     const payload = {
       type: "jra-ai-full-backup",
       version: MODEL_VERSION,
@@ -529,6 +543,7 @@ export default function JRAPredictionTool() {
         agariBonus, oddsOn,experimentalOn, decayScale, oddsStrength
       },
       savedRaces,
+      marketHistory,
     };
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
     const url = URL.createObjectURL(blob);
@@ -554,6 +569,8 @@ export default function JRAPredictionTool() {
           if (data?.type !== "jra-ai-full-backup" || !data?.state || !Array.isArray(data?.savedRaces)) {
             throw new Error("JRA-AIの全データバックアップではありません");
           }
+          const restoredMarket=data.marketHistory===undefined?null:restoreMarketHistory(data.marketHistory);
+          if(restoredMarket!==null){await window.storage.set('jra-market-history',JSON.stringify(restoredMarket));setMarketHistory(restoredMarket);setMarketReady(true);}
           const st = data.state;
           setRaceEnvironment(st.raceEnvironment||null);
           setRunningTrend(st.runningTrend?validateRunningTrend(st.runningTrend):null);setRunningTrendOn(false);
@@ -2750,6 +2767,13 @@ export default function JRAPredictionTool() {
 {appPage==="input" && <main id="page-input" role="tabpanel" aria-labelledby="tab-input" className="app-page" tabIndex={-1}>
 <div className="app-page-heading"><h1>予想データを入力</h1><p>ファイルの読み込み・レース選択・出走馬の編集</p></div>
 <div className="mx-3 mt-3 rounded-lg border border-emerald-700 p-3 text-xs">
+        <div className="rounded border border-sky-500 p-3 mb-3">
+          <button disabled={!marketReady} onClick={importMarketFile} className="rounded bg-sky-700 px-3 py-2 font-bold">市場データを追記する</button>
+          <p className="text-xs mt-2">予想を固定したまま、単勝オッズ・人気・取得時刻・欠損理由を別保存します。取得はJSONの読み込みで行います。バックグラウンドでの自動取得はしません。</p>
+          <p className="text-xs">履歴 {marketHistory.length}件 ／ 30分間隔の取得目安：{savedRaces.filter(r=>marketDue(r,marketHistory,marketClock)).map(r=>`${r.track}${r.raceNumber}R`).join('、')||'なし'}</p>
+          {marketHistory.slice(-5).reverse().map((e,i)=><p key={i} className="text-xs">{e.raceDate} {e.track}{e.raceNumber}R：{marketReadiness(e)} ／ オッズ {e.snapshot.counts.withOdds}/{e.snapshot.counts.starters}頭 ／ {e.snapshot.capturedAt||'取得時刻不明'}{e.snapshot.issues.length?' ／ '+e.snapshot.issues.join('、'):''}{e.snapshot.missingReason?' ／ '+e.snapshot.missingReason:''}</p>)}
+          {marketMessage&&<p role="status" className="text-sm whitespace-pre-wrap">{marketMessage}</p>}
+        </div>
         <button disabled={bulkSaving} onClick={importAutoSource} className="rounded bg-emerald-700 px-3 py-2 font-bold">取得データを読み込む</button>
         <div className="mt-2">まとめて取得したJSONを1回読み込み、レースを選んで使えます。過去の予想・結果は保持します。</div>
         {sourceCollection.length>0&&<div className="mt-3 flex flex-wrap gap-2">
