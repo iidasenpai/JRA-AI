@@ -1,10 +1,11 @@
 // @ts-nocheck
+import {readSourceIndex,readCurrentBody} from './sourceInputFields';
 import { parseNetkeibaTraining, parseNetkeibaComments } from './netkeibaFallback';
 import { strictNumber } from './integrity';
 import {enrichSourceHistory} from './horseArchive.ts';
 const clamp=(n,a,b)=>Math.max(a,Math.min(b,n));
 const normalize=s=>String(s||'').replace(/\r/g,'').replace(/\u00a0/g,' ');
-const indexValue=s=>{const t=String(s||'').trim();if(/^(?:-|--|未)$/.test(t))return '';const n=strictNumber(t);if(n===null||n< -1000||n>1000)throw Error(`指数列に異常値: ${t}`);return String(n);};
+const indexValue=s=>readSourceIndex(s).value;
 const nameKey=s=>String(s||'').replace(/[\s・･]/g,'');
 const tracks='札幌|函館|福島|新潟|東京|中山|中京|京都|阪神|小倉';
 const fit=(a,b,c,d)=>{const total=a+b+c+d;return total?String(Math.round(clamp(50+((a+b*.66+c*.4)/total-.25)*42*total/(total+5),35,72))):'50';};
@@ -92,6 +93,7 @@ export function parseCollectedPages(pages, acquiredAt=new Date().toISOString()){
     const c=m[3].split('\t').map(x=>x.trim());if(c.length!==15)throw Error(`馬番${m[1]}の標準指数列数が不正: ${c.length}`);
     const h={id:crypto.randomUUID(),umaban:m[1],mark:'',name:m[2],finish:'',bodyChange:'',training:'',trainingScore:'',trainingNote:'',comment:'',runningStyle:'',styleSource:''};
     for(const [i,k]of ['best','start','oikake','agari','avg5','dist','course','r3','r2','r1'].entries())h[k]=indexValue(c[i]);
+    h.sourceInputAvailability={dist:readSourceIndex(c[5]).evidence,course:readSourceIndex(c[6]).evidence};
     [h.sex,h.weight,h.jockey,h.odds,h.ninki]=c.slice(10);
     if(!/^[牡牝セ]\d+$/.test(h.sex)||strictNumber(h.weight)===null)throw Error(`馬番${h.umaban}の性齢・斤量が不正`);
     horses.push(h);
@@ -118,8 +120,9 @@ export function parseCollectedPages(pages, acquiredAt=new Date().toISOString()){
       const z=b.match(new RegExp(`(?:^|\\n)${prefix}\\s+(\\d+)\\s+(\\d+)\\s+(\\d+)\\s+(\\d+)`));if(z)h[key]=fit(+z[1],+z[2],+z[3],+z[4]);
     }
     // Today's body mass belongs to the header only; never use a previous run's mass.
-    const header=b.split(/\n\d{2}\/\d{2}\s/)[0],body=header.match(/(?:^|\n)(\d{3})kg\s*\(([+-]?\d+)\)/);
-    if(body){h.bodyWeight=body[1];h.bodyChange=body[2];}
+    const currentBody=readCurrentBody(b);
+    h.bodyWeight=currentBody.bodyWeight;h.bodyChange=currentBody.bodyChange;
+    h.sourceInputAvailability={...(h.sourceInputAvailability||{}),bodyChange:currentBody.evidence};
   }
   const recent=normalize(pages.recent.text),recentHeads=[...recent.matchAll(/(?:^|\n)\s*(\d{1,2})\s*\n\t\t([^\t\n]+)\t/g)];
   if(!noIndices&&recentHeads.length!==expected)throw Error('近5走の頭数不足');
