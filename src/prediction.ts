@@ -310,31 +310,22 @@ export function rankHorses(computed,{surface,oddsOn,experimentalOn=false,running
       return sc;
     };
 
-    const fieldSize=winSorted.length;
-    // 実戦フィードバック対応: v3.11.0 は印を絞りすぎて相手抜けが増えたため、
-    // 基本候補数を1頭ずつ戻す。ただし以前のように12頭で8〜9頭へ無制限に広げない。
-    // 上位が拮抗しているレースだけ、ヒモ抜け防止でさらに1頭追加する。
-    // 10/3 実戦検証: 5頭前後では3頭目の取りこぼしが多かったため、◎○▲は維持したまま相手枠を戻す。
-    // 総印数の目安は <=9頭:5、10〜13頭:6、14〜18頭:7。16頭以上かつ上位が極端に拮抗時のみ8頭まで。
-    const targetMarkedCount = fieldSize<=9 ? 5 : fieldSize<=13 ? 6 : 7;
-    const baseSupportCount = Math.min(Math.max(0, fieldSize-3), Math.max(0, targetMarkedCount-3));
+    // 上位3頭は勝ち切り順位のまま固定し、残り2枠だけ既存の相手評価を使う。
     const supportCandidates=winSorted.filter(h=>!top3Ids.has(h.id))
       .map(h=>({h,rescue:supportScore(h)}))
-      .sort((a,b)=>b.rescue-a.rescue || winScore(b.h)-winScore(a.h));
-    // 印の境界だけ可変化。7頭目と8頭目（小頭数なら最終印と次点）がほぼ同評価なら1頭だけ追加。
-    // 一律8頭にはせず、相手専用スコア差が0.9以内の時だけヒモ抜け防止を行う。
-    const boundaryIn=supportCandidates[baseSupportCount-1];
-    const boundaryOut=supportCandidates[baseSupportCount];
-    const boundaryExtra = experimentalOn ? 0 : boundaryIn && boundaryOut && (boundaryIn.rescue-boundaryOut.rescue)<=0.9 ? 1 : 0;
-    const supportCount = Math.min(supportCandidates.length, baseSupportCount + boundaryExtra);
+      .sort((a,b)=>b.rescue-a.rescue || (rankMap.get(a.h.id)??99)-(rankMap.get(b.h.id)??99));
+    const supportCount=Math.min(2,supportCandidates.length);
     const support=supportCandidates.slice(0,supportCount).map(x=>x.h);
     const supportMark=new Map(support.map((h,i)=>[h.id,i===support.length-1?"☆":"△"]));
 
+    const selected=[...winSorted.slice(0,3),...support];
+    const selectionOrder=[...selected,...winSorted.filter(h=>!selected.some(s=>s.id===h.id))];
+    const selectionRank=new Map(selectionOrder.map((h,i)=>[h.id,i+1]));
     return computed.map((h:any)=>{
       const idx=rankMap.get(h.id);
       let autoMark="";
       if(idx===0) autoMark="◎"; else if(idx===1) autoMark="○"; else if(idx===2) autoMark="▲"; else autoMark=supportMark.get(h.id)||"";
-      return {...h,_rank:idx!==undefined?idx+1:null,_autoMark:autoMark,_supportRescue:supportScore(h),_winScore:winScore(h)};
+      return {...h,_rank:idx!==undefined?idx+1:null,_selectionMethod:"top3-support2-v1",_selectionRank:selectionRank.get(h.id)??null,_autoMark:autoMark,_supportRescue:supportScore(h),_winScore:winScore(h)};
     });
 
 }

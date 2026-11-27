@@ -1,4 +1,5 @@
 // @ts-nocheck
+import {selectionOrder} from "./selection";
 import {eligibleRace,resultNumbers,predictionHorses} from './integrity';
 export function coursePerformance(records, scope='prospective') {
  const groups=new Map();
@@ -13,7 +14,7 @@ export function coursePerformance(records, scope='prospective') {
   s.races++;
   const favorites=hs.filter(h=>h.mark==='◎');
   if(favorites.length===1){s.favoriteRaces++;s.wins+=Number(String(favorites[0].umaban)===actual[0]);s.places+=Number(actual.includes(String(favorites[0].umaban)));}
-  const top5=[...hs].filter(h=>Number.isFinite(Number(h._rank))&&Number(h._rank)>0).sort((a,b)=>Number(a._rank)-Number(b._rank)).slice(0,5).map(h=>String(h.umaban));
+  const top5=selectionOrder(hs).slice(0,5).map(h=>String(h.umaban));
   s.top5Hits+=Number(actual.every(n=>top5.includes(n)));
   groups.set(key,s);
  }

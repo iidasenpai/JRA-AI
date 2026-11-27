@@ -1,4 +1,5 @@
 // @ts-nocheck
+import {selectionOrder,SELECTION_METHOD} from "./selection";
 // Pure migration, immutable forecast and replay logic. No UI or storage side effects.
 export const MODEL_VERSION = '3.13.1';
 export const strictNumber = value => {
@@ -40,10 +41,14 @@ export const resultNumbers = race => {
   return a.length===3&&new Set(a.map(h=>Number(h.finish))).size===3?a.map(h=>String(h.umaban)):[];
 };
 export const predictionHorses = race => race.predictionSnapshot?.horses || race.horses || [];
-export const predictionOrder = race => [...predictionHorses(race)].sort((a,b)=>{
+export const predictionOrder = race => {
+ const hs=predictionHorses(race);
+ if(hs.some(h=>h._selectionMethod===SELECTION_METHOD))return selectionOrder(hs);
+ return [...hs].sort((a,b)=>{
   const p=h=>h.mark==='◎'?0:h.mark==='○'?1:h.mark==='▲'?2:3;
   return p(a)-p(b) || (a._rank??999)-(b._rank??999) || Number(b.predictedScore??-999)-Number(a.predictedScore??-999);
 });
+};
 // A ranked first horse is not necessarily a saved favorite (e.g. unscored debut races).
 export const predictionFavorite = race => predictionHorses(race).find(h=>h.mark==='◎');
 export const actualHorses = race => resultNumbers(race).map((n,i)=>({...((race.horses||[]).find(h=>String(h.umaban)===n)),finish:String(i+1)}));
