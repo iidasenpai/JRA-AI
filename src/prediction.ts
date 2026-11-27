@@ -1,4 +1,5 @@
 // @ts-nocheck
+import {selectionCount,SELECTION_METHOD} from "./selection";
 import {strictNumber as num,parseBodyDelta as bodyChangeNum,midPercentile} from "./integrity";
 const GRADE_TO_TRAINING_100 = { S: 92, A: 82, B: 70, C: 56, D: 40 };
 const STYLE_PACE_SCORE = {
@@ -310,11 +311,11 @@ export function rankHorses(computed,{surface,oddsOn,experimentalOn=false,running
       return sc;
     };
 
-    // 上位3頭は勝ち切り順位のまま固定し、残り2枠だけ既存の相手評価を使う。
+    // 上位3頭は勝ち切り順位のまま固定し、頭数に応じた残り枠に既存の相手評価を使う。
     const supportCandidates=winSorted.filter(h=>!top3Ids.has(h.id))
       .map(h=>({h,rescue:supportScore(h)}))
       .sort((a,b)=>b.rescue-a.rescue || (rankMap.get(a.h.id)??99)-(rankMap.get(b.h.id)??99));
-    const supportCount=Math.min(2,supportCandidates.length);
+    const supportCount=Math.min(Math.max(0,selectionCount(computed.filter(h=>h.mark!=="消").length)-3),supportCandidates.length);
     const support=supportCandidates.slice(0,supportCount).map(x=>x.h);
     const supportMark=new Map(support.map((h,i)=>[h.id,i===support.length-1?"☆":"△"]));
 
@@ -325,7 +326,7 @@ export function rankHorses(computed,{surface,oddsOn,experimentalOn=false,running
       const idx=rankMap.get(h.id);
       let autoMark="";
       if(idx===0) autoMark="◎"; else if(idx===1) autoMark="○"; else if(idx===2) autoMark="▲"; else autoMark=supportMark.get(h.id)||"";
-      return {...h,_rank:idx!==undefined?idx+1:null,_selectionMethod:"top3-support2-v1",_selectionRank:selectionRank.get(h.id)??null,_autoMark:autoMark,_supportRescue:supportScore(h),_winScore:winScore(h)};
+      return {...h,_rank:idx!==undefined?idx+1:null,_selectionMethod:SELECTION_METHOD,_selectionRank:selectionRank.get(h.id)??null,_autoMark:autoMark,_supportRescue:supportScore(h),_winScore:winScore(h)};
     });
 
 }

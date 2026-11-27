@@ -3136,7 +3136,7 @@ export default function JRAPredictionTool() {
           <div className="mt-1 text-xs font-bold">{dataQuality.label}</div><div className="mt-1 text-[10px] text-gray-500">{dataQuality.issues.length?dataQuality.issues.join("・"):"主要データが揃っています"}</div>
         </div>
       </div>
-<div className="app-empty mx-3 mt-3"><h2>今回の5頭</h2><p>{selectionOrder(ranked).slice(0,5).map(h=>`${h._autoMark} ${h.umaban} ${h.name}`).join(' ／ ')||'評価待ち'}</p><p>上位3頭を維持し、残り2頭は2・3着に残る相手評価で選びます。</p></div>
+<div className="app-empty mx-3 mt-3"><h2>今回の印 {ranked.filter(h=>h._autoMark && h.mark!=="消").length}頭</h2><p>{selectionOrder(ranked).filter(h=>h._autoMark).map(h=>`${h._autoMark} ${h.umaban} ${h.name}`).join(' ／ ')||'評価待ち'}</p><p>上位3頭を維持し、相手は出走頭数に応じて追加します（8頭以下5頭・9〜12頭6頭・13〜16頭7頭・17頭以上8頭）。</p></div>
 <RunningTrendPanel file={runningTrend} report={runningTrendReport} enabled={runningTrendOn} onToggle={setRunningTrendOn} onImport={importRunningTrend} message={runningTrendMessage} ranked={ranked} baseline={baselineRanked} />
 <ContextReferencePanel value={contextReference} />
 {activeSavedRaceId && (()=>{const r=savedRaces.find(x=>x.id===activeSavedRaceId);return r?<div className="mx-3 mt-3 rounded-lg border border-indigo-500 p-3 text-xs"><div className="font-bold">保存した予想（回顧・成績の基準）</div><div className="mt-1">{predictionOrder(r).filter(h=>h.mark).map(h=>`${h.mark}${h.umaban} ${h.name}`).join(" ／ ")}</div><div className="mt-1">以下の全頭評価は現行方式による参考再評価です。結果登録で保存予想を上書きしません。</div><button onClick={correctRaceIdentity} className="mt-2 rounded bg-indigo-700 p-2">入力中の開催日・Rで開催情報を訂正</button></div>:null;})()}
@@ -3234,7 +3234,7 @@ export default function JRAPredictionTool() {
 
           <div className="mt-3 rounded-xl border border-cyan-900/70 bg-cyan-950/20 p-3">
             <div className="text-[11px] font-black text-cyan-300">印 × 展開の乖離チェック</div>
-            <div className="mt-2 grid gap-2 sm:grid-cols-2">{ranked.filter((h:any)=>h._autoMark).sort((a:any,b:any)=>(MARK_ORDER[a._autoMark]??9)-(MARK_ORDER[b._autoMark]??9)).slice(0,7).map((h:any)=>{
+            <div className="mt-2 grid gap-2 sm:grid-cols-2">{ranked.filter((h:any)=>h._autoMark).sort((a:any,b:any)=>(MARK_ORDER[a._autoMark]??9)-(MARK_ORDER[b._autoMark]??9)).map((h:any)=>{
               const fr=flowPrediction.flowRank.get(h.id)||99; const pr=h._rank||99; const diff=fr-pr;
               const msg=diff>=3?'能力評価上位だが展開は逆風':diff<=-3?'展開恩恵が大きい': '印と展開が概ね一致';
               return <div key={`gap-${h.id}`} className="rounded-lg bg-slate-900 px-3 py-2 text-xs"><div className="flex items-center justify-between"><span className="font-black text-white">{h._autoMark} {h.umaban} {h.name}<span className="ml-1 text-[9px] text-amber-600">{h._evaluationStatus!=="指数評価"?h._evaluationStatus:""}</span></span><span className={`text-[10px] font-bold ${diff>=3?'text-rose-300':diff<=-3?'text-emerald-300':'text-slate-400'}`}>{msg}</span></div><div className="mt-1 text-[9px] text-slate-500">総合順位 {pr}位 / 展開ゴール前 {fr}位</div></div>
@@ -3362,7 +3362,7 @@ export default function JRAPredictionTool() {
 {appPage==="settings" && <main id="page-settings" role="tabpanel" aria-labelledby="tab-settings" className="app-page" tabIndex={-1}>
 <div className="app-page-heading"><h1>設定</h1><p>予想の設定・検証モード・学習状況</p></div>
 <div className="mx-3 mt-3 rounded-lg border border-slate-600 p-3 text-xs">
-        v3.13.4-context3・相手2頭版 ／ 事前固定の検証 {integrityStats.prospective.n}件（◎あり{integrityStats.prospective.topN}件）・◎勝利 {integrityStats.prospective.wins}件 ／ 旧記録 {integrityStats.legacy.n}件 ／ 除外 {savedRaces.filter(r=>r.integrity?.quarantined).length}件
+        v3.13.4-context3・頭数別印版 ／ 事前固定の検証 {integrityStats.prospective.n}件（◎あり{integrityStats.prospective.topN}件）・◎勝利 {integrityStats.prospective.wins}件 ／ 旧記録 {integrityStats.legacy.n}件 ／ 除外 {savedRaces.filter(r=>r.integrity?.quarantined).length}件
         <label className="mt-2 mb-2 flex gap-2"><input type="checkbox" checked={experimentalOn} onChange={e=>setExperimentalOn(e.target.checked)} />新しい評価方式を検証する（指数不足の補助評価・固定頭数。過去比較で優位性未確認）</label>
         <div className="mt-1">旧記録の予想は保存値を保持します。修正後の再予想を過去の的中実績には加えません。発走日時未入力の新規記録も事前検証とは分けます。</div>
       </div>

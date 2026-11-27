@@ -1,5 +1,5 @@
 // @ts-nocheck
-import {selectionOrder,SELECTION_METHOD} from "./selection";
+import {selectionOrder,isSelectionMethod} from "./selection";
 // Pure migration, immutable forecast and replay logic. No UI or storage side effects.
 export const MODEL_VERSION = '3.13.1';
 export const strictNumber = value => {
@@ -43,7 +43,7 @@ export const resultNumbers = race => {
 export const predictionHorses = race => race.predictionSnapshot?.horses || race.horses || [];
 export const predictionOrder = race => {
  const hs=predictionHorses(race);
- if(hs.some(h=>h._selectionMethod===SELECTION_METHOD))return selectionOrder(hs);
+ if(hs.some(h=>isSelectionMethod(h._selectionMethod)))return selectionOrder(hs);
  return [...hs].sort((a,b)=>{
   const p=h=>h.mark==='◎'?0:h.mark==='○'?1:h.mark==='▲'?2:3;
   return p(a)-p(b) || (a._rank??999)-(b._rank??999) || Number(b.predictedScore??-999)-Number(a.predictedScore??-999);
