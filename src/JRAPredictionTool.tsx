@@ -1746,10 +1746,10 @@ export default function JRAPredictionTool() {
     const odds = Number(String(h.odds ?? "").trim());
     h.odds = Number.isFinite(odds) && odds > 0 && odds < 10000 ? String(odds) : "";
     h.jockey = cleanJockeyName(h.jockey, h.name) || "";
-    // 同じ指数値は正当な実績でも起こる。文字混入・範囲異常だけ除外する。
+    // 採点後に入力だけ消すと固定予想を再現できなくなる。数値は負数・突出値も保持する。
     for (const key of ["dist", "course"]) {
       const v = String(h[key] ?? "").trim();
-      if (num(v)===null || Number(v)<0 || Number(v)>200) h[key] = "";
+      if (num(v)===null) h[key] = "";
     }
     return h;
   };
