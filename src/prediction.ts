@@ -8,6 +8,32 @@ const STYLE_PACE_SCORE = {
   H: { "逃": -1.8, "先": -0.6, "差": 1.5, "追": 1.0 },
 };
 const clamp=(v,lo,hi)=>Math.max(lo,Math.min(hi,v));
+// 指数の絶対上限。359レースの保存データでは正当な指数の最大は128
+// (2026-11-29 ジャパンカップ)で、141以上の値は障害戦など別条件の指数が
+// 混入した異常値だった。130を超える中核指数(全体/5走平均/距離/コース)は
+// 欠損扱いにして既存の補完・材料不足の仕組みに委ねる。
+// 2026-12-06検証(全359レース再計算): 欠損扱いでは◎1着25.6%→25.9%・
+// ◎3着内54.6%→54.9%・全捕捉36.8%不変・◎10着以下14.2%→13.9%と悪化なし。
+// 中山11Rメリオーレム(4指数すべて異常値・15着)も◎から外れた。
+// 頭打ち方式は同馬が◎のまま残ったため不採用。
+export const INDEX_ABSOLUTE_CAP = 130;
+const capCoreIndex = (v) => (v !== null && v > INDEX_ABSOLUTE_CAP ? null : v);
+// 市場データ(単勝オッズと人気の両方)が、出走馬の半数以上にそろっているか。
+// 2026-12-06検証: この条件を満たす203レースで市場補正を有効化すると
+// 三連複圏内の全捕捉が37.4%→44.3%、◎10着以下が14.8%→11.8%に改善した。
+export function marketDataStatus(horses){
+  const field = (Array.isArray(horses) ? horses : []).filter((h) => h && (String(h.umaban ?? "").trim() !== "" || String(h.name ?? "").trim() !== ""));
+  const ok = field.filter((h) => num(h.odds) !== null && num(h.ninki) !== null).length;
+  return { total: field.length, ok, available: field.length > 0 && ok >= Math.max(1, Math.floor(field.length / 2)) };
+}
+// 手動設定がOFFでも、市場データが半数以上そろっていれば市場補正を有効とする。
+// 保存済み414レースでは手動設定は全件OFFで、データのある203レースでも
+// 一度も使われていなかった。OFFの本来の目的は「データがない・信頼できない
+// 場合に人気で補正しない」ガードであり、検証済みデータがそろう場合は
+// 市場補正を止める理由にならないため、データ充足を優先する。
+export function effectiveOddsOn(horses, oddsOn){
+  return !!oddsOn || marketDataStatus(horses).available;
+}
 const importedCommentScore = h => {
   const a=h.commentAssessment,n=num(a?.score);
   return a?.method==='keyword-v3.13.1'&&a.forText===h.comment&&n!==null&&n>=25&&n<=95?n:scoreCommentText(h.comment||'');
@@ -39,13 +65,14 @@ export function computeHorses({horses,weights,agariBonus,surface,distance,oddsOn
     // 先に全馬を数値化し、レース内の相対評価も使えるようにする
     const parsed = horses.map((h) => ({
       ...h,
-      _best: num(h.best),
+      _best: capCoreIndex(num(h.best)),
       _start: num(h.start),
       _oikake: num(h.oikake),
       _agari: num(h.agari),
-      _avg5: num(h.avg5),
-      _dist: num(h.dist),
-      _course: num(h.course),
+      _avg5: capCoreIndex(num(h.avg5)),
+      _dist: capCoreIndex(num(h.dist)),
+      _course: capCoreIndex(num(h.course)),
+      _droppedIndices: ["best","avg5","dist","course"].filter((k) => { const v = num(h[k]); return v !== null && v > INDEX_ABSOLUTE_CAP; }),
       _r3: num(h.r3),
       _r2: num(h.r2),
       _r1: num(h.r1),
@@ -79,6 +106,7 @@ export function computeHorses({horses,weights,agariBonus,surface,distance,oddsOn
     const d = Number(distance) || 0;
     const isSprint = d > 0 && d <= 1400;
     const isLong = d >= 2200;
+    const effOddsOn = effectiveOddsOn(horses, oddsOn);
 
     return parsed.map((h) => {
       const best = h._best;
@@ -175,7 +203,7 @@ export function computeHorses({horses,weights,agariBonus,surface,distance,oddsOn
       // オッズは市場の集合知として弱く利用。低オッズを加点、高オッズを減点する。
       // 強く掛けすぎると人気順のコピーになるため、最大でも数ポイントに制限。
       let oddsBonus = 0;
-      if (oddsOn && h._odds !== null && h._odds > 0 && score !== null && raceAvg.oddsLog !== null) {
+      if (effOddsOn && h._odds !== null && h._odds > 0 && score !== null && raceAvg.oddsLog !== null) {
         const marketEdge = raceAvg.oddsLog - Math.log(h._odds);
         oddsBonus = Math.max(-3.5, Math.min(3.5, marketEdge * (oddsStrength / 10)));
       }
@@ -215,7 +243,7 @@ export function computeHorses({horses,weights,agariBonus,surface,distance,oddsOn
       const marketCoef = learningOn ? clamp(1.35 - Number(learned.value ?? 1), 0.30, 0.72) : 0.35;
       // 人気は能力点には混ぜず、◎選定時の逆張り暴走だけを抑える安全装置。
       // 1〜3人気は小さく補強、4人気以下は段階的に抑制。ただし能力差が大きい穴馬は後段で再昇格できる。
-      const marketSafetyAdj = !oddsOn || popularity === null ? 0
+      const marketSafetyAdj = !effOddsOn || popularity === null ? 0
         : popularity <= 3 ? clamp((4 - popularity) * marketCoef, 0, 1.5)
         : popularity <= 5 ? -(popularity - 3) * 0.75
         : popularity <= 7 ? -2.2 - (popularity - 6) * 0.45
@@ -250,6 +278,7 @@ export function computeHorses({horses,weights,agariBonus,surface,distance,oddsOn
 
 }
 export function rankHorses(computed,{surface,oddsOn,experimentalOn=false,runningTrendEnabled=false}){
+    const effOddsOn = effectiveOddsOn(computed, oddsOn);
     const withScore = computed.filter((h) => h._selectionScore !== null && h.mark!=="消");
     const abilitySorted = [...withScore].sort((a, b) => b._finalScore - a._finalScore);
     const pct = (value:any, values:number[]) => {
@@ -274,7 +303,7 @@ export function rankHorses(computed,{surface,oddsOn,experimentalOn=false,running
     };
     // 勝ち切り順位。市場は「人気馬を自動で◎にする」のではなく、僅差時だけ逆張り◎を抑える安全弁として使う。
     let winSorted=[...withScore].sort((a,b)=>winScore(b)-winScore(a));
-    if(oddsOn && winSorted.length>=2){
+    if(effOddsOn && winSorted.length>=2){
       const leader=winSorted[0];
       const leaderPop=num(leader.ninki);
       const popularChallenger=winSorted
@@ -298,7 +327,7 @@ export function rankHorses(computed,{surface,oddsOn,experimentalOn=false,running
       const modelRank=(rankMap.get(h.id)??99)+1;
       const pop=num(h.ninki);
       let sc=Math.max(0,11-modelRank)*0.75;
-      if(oddsOn && pop!==null) sc += pop<=3?4.0:pop<=5?2.5:pop<=7?0.8:0;
+      if(effOddsOn && pop!==null) sc += pop<=3?4.0:pop<=5?2.5:pop<=7?0.8:0;
       sc += pct(h._detailDistanceFit,distVals)*3.2;
       sc += pct(h._detailCourseFit,courseVals)*1.8;
       sc += pct(h._r1,r1Vals)*2.2;

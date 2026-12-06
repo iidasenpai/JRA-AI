@@ -12,7 +12,7 @@ import { planBulkSave } from "./bulkSave";
 import { validateSourceBundle, validateSourceCollection, sourceRaceKey } from "./sourceIngestion";
 import { validateResultCollection, planResultImport } from "./resultIngestion";
 import { learnFromRace } from "./learning";
-import { computeHorses,rankHorses } from "./prediction";
+import { computeHorses,rankHorses,marketDataStatus } from "./prediction";
 import { MODEL_VERSION, strictNumber, parseBodyDelta, cleanHorse, migrateRaces, predictionHorses, predictionOrder, predictionFavorite, actualHorses, resultNumbers, reviewOf, eligibleRace, replayLearning, freezePrediction, eventKey, evaluateRecords, midPercentile, confidenceAssessment } from "./integrity";
 
 // ---- JRA公式に合わせた8枠カラー / 枠割り ----
@@ -58,6 +58,17 @@ const wakuOf = (umaban, totalStarters = 18) => {
 const JRA_TRACKS = ["札幌", "函館", "福島", "新潟", "東京", "中山", "中京", "京都", "阪神", "小倉"];
 const GOINGS = ["良", "稍重", "重", "不良"];
 const RACE_CLASSES = ["新馬", "未勝利", "1勝", "2勝", "3勝", "OP", "L", "G3", "G2", "G1"];
+// クラス別の◎3着内率の実測目安(2026-10-17〜12-05の保存359レースで集計)。
+// 予想計算には使わない表示専用の参考値。件数の少ないクラスは参考値と明示する。
+const CLASS_CONFIDENCE: Record<string, { label: string; rate: number; n: number }> = {
+  "未勝利": { label: "未勝利", rate: 66, n: 114 },
+  "1勝": { label: "1勝クラス", rate: 49, n: 104 },
+  "2勝": { label: "2勝クラス", rate: 55, n: 58 },
+  "3勝": { label: "3勝クラス", rate: 59, n: 29 },
+  "OP": { label: "OP・リステッド", rate: 25, n: 16 },
+  "L": { label: "OP・リステッド", rate: 25, n: 16 },
+  "G3": { label: "G3", rate: 17, n: 6 },
+};
 const RUNNING_STYLES = ["逃", "先", "差", "追"];
 const PACE_TYPES = ["S", "M", "H"];
 const TRAINING_SCORE = { S: 3.0, A: 2.0, B: 0.8, C: 0, D: -1.5 };
@@ -2265,6 +2276,11 @@ export default function JRAPredictionTool() {
   // ---- スコア計算 ----
   const wSum = weights.best + weights.avg5 + weights.dist + weights.course || 1;
 
+  // 市場データの充足状況。手動設定がOFFでも半数以上そろっていれば市場補正は
+  // 計算側(prediction.ts)で自動有効になるため、表示も実効状態に合わせる。
+  const marketStatus = useMemo(()=>marketDataStatus(horses),[horses]);
+  const effOddsOn = oddsOn || marketStatus.available;
+
   const computed = useMemo(()=>computeHorses({horses,weights,agariBonus,surface,distance,oddsOn,oddsStrength,paceType,learningOn,learned,experimentalOn}),[horses,weights,agariBonus,surface,distance,oddsOn,oddsStrength,paceType,learningOn,learned,experimentalOn]);
   const runningTrendRace={raceDate,scheduledStart,track,surface,distance,going,paceType};
   const runningTrendReport=useMemo(()=>prepareRunningTrend(computed,runningTrendRace,runningTrend,runningTrendOn),[computed,raceDate,scheduledStart,track,surface,distance,going,paceType,runningTrend,runningTrendOn]);
@@ -2287,8 +2303,8 @@ export default function JRAPredictionTool() {
     else if (gap12 < 3) { chaos += 9; reasons.push("本命と対抗の差が小さい"); }
     if (gap15 < 7) { chaos += 14; reasons.push("上位勢の指数差が小さい"); }
     const favorite = scored.find((h)=>num(h.ninki)===1);
-    if (oddsOn && (!favorite || favorite._rank >= 4)) { chaos += 15; reasons.push("1番人気の信頼度が低め"); }
-    const valueHorses = scored.filter((h)=>oddsOn && num(h.ninki)!==null && num(h.ninki)>=6 && h._rank<=6);
+    if (effOddsOn && (!favorite || favorite._rank >= 4)) { chaos += 15; reasons.push("1番人気の信頼度が低め"); }
+    const valueHorses = scored.filter((h)=>effOddsOn && num(h.ninki)!==null && num(h.ninki)>=6 && h._rank<=6);
     if (valueHorses.length >= 2) { chaos += 14; reasons.push("人気薄の高評価馬が複数"); }
     else if (valueHorses.length === 1) { chaos += 7; reasons.push("人気薄の高評価馬あり"); }
     const missing = ranked.filter((h)=>h._finalScore===null).length;
@@ -2318,7 +2334,7 @@ export default function JRAPredictionTool() {
     if (main) deltas.slice(0,2).forEach((h)=>bets.push(`ワイド ${main.umaban}-${h.umaban}`));
     if (main && sub && thirdPick) bets.push(`三連複 ${main.umaban}-${sub.umaban}-${thirdPick.umaban}`);
     return { chaos, label, reasons, marked, bets };
-  }, [ranked, paceType, oddsOn]);
+  }, [ranked, paceType, effOddsOn]);
 
   // ---- AI展開予想（印とは独立した別エンジン） ----
   // 印順位をそのまま並べるのではなく、各地点で重視する要素を変えて隊列を推定する。
@@ -2469,7 +2485,7 @@ export default function JRAPredictionTool() {
     if(oddsOn && odds<total) issues.push(`人気・オッズ不足 ${total-odds}頭`);
     return { score, label: score>=85?"良好":score>=65?"概ね良好":score>=45?"注意":"不足", issues, core, training, comments };
   };
-  const dataQuality = useMemo(() => calculateDataQuality(ranked,oddsOn), [ranked,oddsOn]);
+  const dataQuality = useMemo(() => calculateDataQuality(ranked,effOddsOn), [ranked,effOddsOn]);
 
   const confidence = useMemo(()=>confidenceAssessment(ranked,dataQuality,savedRaces,experimentalOn),[ranked,dataQuality,savedRaces,experimentalOn]);
 
@@ -2482,6 +2498,26 @@ export default function JRAPredictionTool() {
   },[ranked,confidence,savedRaces,experimentalOn]);
 
   const buildReview = reviewOf;
+
+  // 保存レースの振り返り用: 固定した入力・設定のまま学習ON/OFFだけを切り替えて
+  // 再計算し、◎が変わるかを示す参考表示。保存した予想そのものは変更しない。
+  const learningImpactOf = (race:any) => {
+    try {
+      const snap = race?.predictionSnapshot;
+      if (!snap?.horses?.length || !snap.settings?.weights) return null;
+      const baseArgs:any = { horses: snap.horses, weights: snap.settings.weights, agariBonus: race.agariBonus, surface: race.surface, distance: race.distance, oddsOn: snap.settings.oddsOn, oddsStrength: race.oddsStrength, paceType: snap.settings.paceType, learned: snap.learned || {}, experimentalOn: !!snap.settings.experimentalOn };
+      const favoriteOf = (learningOn:boolean) => {
+        const c = computeHorses({ ...baseArgs, learningOn });
+        const r = rankHorses(c, { surface: race.surface, oddsOn: snap.settings.oddsOn, experimentalOn: !!snap.settings.experimentalOn });
+        const f = r.find((h:any) => h._autoMark === "◎");
+        return f ? { umaban: String(f.umaban), name: f.name || "" } : null;
+      };
+      const withLearning = favoriteOf(true);
+      const withoutLearning = favoriteOf(false);
+      if (!withLearning || !withoutLearning) return null;
+      return { withLearning, withoutLearning, changed: withLearning.umaban !== withoutLearning.umaban };
+    } catch { return null; }
+  };
 
   const conditionStats = useMemo(()=>{
     const map=new Map<string,any>();
@@ -2836,6 +2872,12 @@ export default function JRAPredictionTool() {
             {PACE_TYPES.map((x) => <option key={x} value={x}>展開 {x}</option>)}
           </select>
         </div>
+        {CLASS_CONFIDENCE[raceClass] && (
+          <div className="mt-2 text-[11px] text-gray-500">
+            クラス目安（過去実績ベースの参考値・予想計算には未使用）: {CLASS_CONFIDENCE[raceClass].label}の◎3着内率は {CLASS_CONFIDENCE[raceClass].rate}%（2026年10〜12月の保存 {CLASS_CONFIDENCE[raceClass].n}レースで実測）
+            {CLASS_CONFIDENCE[raceClass].n < 30 ? " ※件数が少ないため参考値" : ""}
+          </div>
+        )}
         {surface === "芝" && (
           <label className="flex items-center gap-2 text-xs text-gray-600">
             <input type="checkbox" checked={agariBonus} onChange={(e) => setAgariBonus(e.target.checked)} />
@@ -3117,7 +3159,7 @@ export default function JRAPredictionTool() {
         <div>※不足項目は「不足項目を補完」で中立値（適性50・馬体増減0）を自動入力できます。実データがある項目は上書きしません。</div>
         ※総合指数 = タイム4軸 ＋ 近走トレンド ＋ スタート/追走/上がり ＋ 展開・調教・馬場・クラス・騎手・枠・馬体重・血統・状態補正
         {surface === "芝" && agariBonus ? " ＋ 上がり補正" : ""}
-        {oddsOn ? " ＋ 市場人気補正（低オッズを弱く加点・上限あり）" : ""}。
+        {effOddsOn ? ` ＋ 市場人気補正（低オッズを弱く加点・上限あり）${oddsOn ? "" : "※オッズ・人気データが半数以上そろっているため自動で有効"}` : ""}。
         「未」は全体最高から自動推定した参考値です。解析後は「レースを保存」、レース終了後は「保存済みレース」から結果を入力します。
       </div>
 </main>}
@@ -3351,7 +3393,7 @@ export default function JRAPredictionTool() {
                     {race.status === "completed" && <button onClick={()=>setReviewRaceId(reviewRaceId===race.id?null:race.id)} className="rounded bg-indigo-700 px-3 py-1.5 text-[11px] font-bold text-white">AI回顧</button>}
                     <button onClick={() => deleteSavedRace(race.id)} className="rounded border border-red-200 px-3 py-1.5 text-[11px] font-bold text-red-500">削除</button>
                   </div>
-                  {reviewRaceId===race.id && (()=>{const rv=buildReview(race); return rv?<div className="mt-3 rounded-lg border border-indigo-100 bg-indigo-50 p-3"><div className="font-black text-indigo-900">AI回顧 評価 {rv.grade}</div><div className="mt-1 text-xs">実着順: {rv.actual.map((h:any)=>`${h.finish}着 ${h.umaban} ${h.name}`).join(" / ")}</div><div className="mt-2 space-y-1 text-[11px] text-indigo-900">{rv.notes.map((n:string,i:number)=><div key={i}>・{n}</div>)}</div></div>:<div className="mt-2 text-xs text-gray-400">回顧に必要な着順が不足しています</div>})()}
+                  {reviewRaceId===race.id && (()=>{const rv=buildReview(race); const li=learningImpactOf(race); return rv?<div className="mt-3 rounded-lg border border-indigo-100 bg-indigo-50 p-3"><div className="font-black text-indigo-900">AI回顧 評価 {rv.grade}</div><div className="mt-1 text-xs">実着順: {rv.actual.map((h:any)=>`${h.finish}着 ${h.umaban} ${h.name}`).join(" / ")}</div><div className="mt-2 space-y-1 text-[11px] text-indigo-900">{rv.notes.map((n:string,i:number)=><div key={i}>・{n}</div>)}</div>{li && <div className="mt-2 text-[11px] text-indigo-900">学習の影響（固定入力での参考再計算）: 学習OFFでは◎は{li.changed?`${li.withoutLearning.umaban} ${li.withoutLearning.name}に変わります（学習ONの再計算: ${li.withLearning.umaban} ${li.withLearning.name}）`:`${li.withoutLearning.umaban} ${li.withoutLearning.name}のままで変わりません`}</div>}</div>:<div className="mt-2 text-xs text-gray-400">回顧に必要な着順が不足しています</div>})()}
                 </div>
               ))}
             </div>
@@ -3401,6 +3443,16 @@ export default function JRAPredictionTool() {
             <input type="range" min="0" max="20" value={oddsStrength} onChange={(e) => setOddsStrength(Number(e.target.value))} className="w-full" />
           </div>
         )}
+        {!oddsOn && marketStatus.available && (
+          <div className="rounded border border-emerald-200 bg-emerald-50 px-2 py-1.5 text-[11px] font-bold text-emerald-700">
+            市場補正は自動で有効です（現在のレースはオッズ・人気データが {marketStatus.ok}/{marketStatus.total}頭にそろっています）
+          </div>
+        )}
+        {!oddsOn && !marketStatus.available && marketStatus.ok > 0 && (
+          <div className="rounded border border-amber-200 bg-amber-50 px-2 py-1.5 text-[11px] font-bold text-amber-700">
+            ⚠ オッズ・人気データが {marketStatus.ok}/{marketStatus.total}頭のみのため市場補正は無効です（半数以上そろうと自動で有効になります）
+          </div>
+        )}
       </div>
 
       <div className="bg-white mx-3 mt-3 rounded-lg shadow-sm border border-gray-200 p-3">
@@ -3419,6 +3471,7 @@ export default function JRAPredictionTool() {
         <div className="mt-2 flex flex-wrap items-center gap-2"><button onClick={relearnAllCompleted} className="rounded bg-violet-700 px-3 py-1.5 text-[10px] font-black text-white">既存結果から全再学習</button><span className="text-[10px] text-gray-500">1〜3着だけで、上位3頭とその他を比較。差が小さい項目は動かしません。</span></div>
         {learningHistory.length>0 && <div className="mt-2 rounded bg-violet-50 p-2 text-[10px] text-violet-900"><div className="font-black">直近の学習変更</div><div className="mt-1">{Object.entries(learningHistory[0].changes||{}).map(([k,v]:any)=>`${k} ${v>0?"+":""}${Number(v).toFixed(3)}`).join(" / ") || "変更なし"}</div></div>}
         <div className="mt-2 flex flex-wrap gap-1 text-[10px] text-gray-600">{Object.entries(learned).map(([k,v])=><span key={k} className="rounded bg-gray-100 px-2 py-1">{k}: {Number(v).toFixed(2)}</span>)}</div>
+        <div className="mt-1 text-[10px] text-gray-400">係数の可動範囲: training 0.75〜1.15 / comment・condition 0.75〜1.10 / value 0.65〜1.20 / pace・ground・classFit・jockey・gate・body・pedigree 0.75〜1.25（範囲外には動かしません）。各レースへの学習の影響は、保存レースの「AI回顧」で学習OFF再計算との比較として表示します。</div>
       </div>
 </main>}
 <nav aria-label="メインメニュー" className="app-bottom-nav"><div role="tablist" aria-label="ページを切り替え" className="app-tabs">
