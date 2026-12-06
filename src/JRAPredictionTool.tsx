@@ -415,6 +415,36 @@ export default function JRAPredictionTool() {
     try {const stored=await window.storage.get("jra-source-collection");if(stored?.value){const rows=validateSourceCollection(JSON.parse(stored.value));setSourceCollection(rows);setSourceSelection(sourceRaceKey(rows[0]));}}
     catch {setSourceMessage("取得データ一覧を復元できませんでした。元ファイルを読み込み直してください。");}
   })();},[]);
+  const [predNavTrack,setPredNavTrack]=useState<string|null>(null);
+  useEffect(()=>{if(track)setPredNavTrack(track);},[track,raceDate]);
+  // 予想画面の階層タブ（会場→R）用データ：取得データと保存済みレースを開催日単位で束ねる。
+  const predNav=useMemo(()=>{
+    type NavEntry={date:string;track:string;number:string;raceName:string;bundle?:any;saved?:any;isCurrent:boolean};
+    const byKey=new Map<string,NavEntry>();
+    const put=(date:string,tr:string,number:string,patch:Partial<NavEntry>)=>{
+      if(!date||!tr||!number)return;
+      const key=`${date}|${tr}|${number}`;
+      const prev=byKey.get(key)||{date,track:tr,number,raceName:"",isCurrent:false};
+      byKey.set(key,{...prev,...patch});
+    };
+    sourceCollection.forEach((b:any)=>put(b.race.raceDate,b.race.track,String(b.race.raceNumber),{bundle:b,raceName:b.race.raceName||""}));
+    savedRaces.forEach((r:any)=>put(r.raceDate||"",r.track||"",String(r.raceNumber||""),{saved:r,raceName:r.raceName||""}));
+    if(raceDate&&track&&raceNumber)put(raceDate,track,String(raceNumber),{raceName:raceName||""});
+    const dates=[...new Set([...byKey.values()].map(e=>e.date))].sort();
+    if(!dates.length)return null;
+    const date=raceDate&&dates.includes(raceDate)?raceDate:dates[dates.length-1];
+    const byTrack=new Map<string,Map<string,NavEntry>>();
+    byKey.forEach(e=>{
+      if(e.date!==date)return;
+      e.isCurrent=e.date===raceDate&&e.track===track&&e.number===String(raceNumber);
+      if(!byTrack.has(e.track))byTrack.set(e.track,new Map());
+      byTrack.get(e.track)!.set(e.number,e);
+    });
+    const tracks=JRA_TRACKS.filter(t=>byTrack.has(t));
+    if(!tracks.length)return null;
+    return {date,tracks,byTrack};
+  },[sourceCollection,savedRaces,raceDate,track,raceNumber,raceName]);
+  const predNavTrackShown=predNav?(predNavTrack&&predNav.byTrack.has(predNavTrack)?predNavTrack:(predNav.byTrack.has(track)?track:predNav.tracks[0])):null;
 
   // ---- 永続化 ----
   useEffect(() => {
@@ -692,6 +722,26 @@ export default function JRAPredictionTool() {
     if(!bundle)return;
     if(horses.length&&!window.confirm("入力中の内容を選択したレースに切り替えます。未保存の編集は失われます。続けますか？"))return;
     applySourceBundle(bundle);
+  };
+
+  // 予想画面の階層タブからレースを開く（開き方は既存の選択式ピッカー・保存レース読込にそのまま合わせる）。
+  const openPredNavRace = (entry:any) => {
+    if(!entry||entry.isCurrent)return;
+    if(entry.bundle){
+      if(horses.length&&!window.confirm("入力中の内容を選択したレースに切り替えます。未保存の編集は失われます。続けますか？"))return;
+      setSourceSelection(sourceRaceKey(entry.bundle));
+      applySourceBundle(entry.bundle);
+    }else if(entry.saved){
+      loadSavedRace(entry.saved,false);
+    }
+  };
+  const openPredNavTrack = (t:string) => {
+    setPredNavTrack(t);
+    if(!predNav||t===track)return;
+    const races=predNav.byTrack.get(t);
+    if(!races)return;
+    const first=[...races.values()].sort((a,b)=>Number(a.number)-Number(b.number))[0];
+    if(first)openPredNavRace(first);
   };
 
   const addHorse = () => setHorses((h) => [...h, { ...emptyHorse(), umaban: h.length + 1 }]);
@@ -3207,6 +3257,12 @@ export default function JRAPredictionTool() {
 {appPage==="prediction" && <main id="page-prediction" role="tabpanel" aria-labelledby="tab-prediction" className="app-page" tabIndex={-1}>
 <div className="app-page-heading"><h1>AI予想</h1><p>信頼度・注目馬・買い目・展開を確認</p></div>
 {fallbackSourceLabel(horses)&&<div className="mx-3 mt-3 rounded-xl border border-amber-500 p-3 text-sm" role="status">{fallbackSourceLabel(horses)}</div>}
+{predNav&&predNavTrackShown&&<div className="app-race-nav mx-3 mt-3">
+<div className="app-race-nav-label">🏇 レースを選ぶ（{predNav.date}）</div>
+<div className="app-venue-tabs" role="tablist" aria-label="会場を選ぶ">{predNav.tracks.map(t=><button key={t} type="button" role="tab" aria-selected={predNavTrackShown===t} onClick={()=>openPredNavTrack(t)} className={`app-venue-tab ${predNavTrackShown===t?"app-venue-tab-active":""}`}>{t}</button>)}</div>
+<div className="app-rnum-tabs" role="tablist" aria-label="レース番号を選ぶ">{Array.from({length:12},(_,i)=>String(i+1)).map(n=>{const entry=predNav.byTrack.get(predNavTrackShown)?.get(n);return <button key={n} type="button" role="tab" aria-selected={!!entry?.isCurrent} disabled={!entry} onClick={()=>entry&&openPredNavRace(entry)} title={entry?(entry.raceName||`${predNavTrackShown}${n}R`):`${predNavTrackShown}${n}R（データなし）`} className={`app-rnum-tab ${entry?.isCurrent?"app-rnum-tab-active":""}`}>{n}R{entry?.saved&&!entry?.bundle?<span className="app-rnum-dot" aria-label="保存済みのみ">●</span>:null}</button>;})}</div>
+<div className="app-race-nav-note">{predNavTrackShown===track&&raceDate===predNav.date?`${track}${raceNumber}R${raceName?` ${raceName}`:""}を表示中`:`${predNavTrackShown}の番号を選ぶと、そのレースの予想に切り替わります（●は保存済みのみのレース）`}</div>
+</div>}
 {sourceCollection.length>0 && <div className="app-race-picker mx-3 mt-3"><label htmlFor="ai-race-picker">レースを選ぶ</label><div><select id="ai-race-picker" value={sourceSelection} onChange={e=>setSourceSelection(e.target.value)}>{sourceCollection.map(b=><option key={sourceRaceKey(b)} value={sourceRaceKey(b)}>{b.race.raceDate} {b.race.track}{b.race.raceNumber}R {b.race.raceName}</option>)}</select><button type="button" className="app-action" onClick={openSelectedSource}>開く</button></div></div>}
 
 <div className="mx-3 mt-3 grid gap-3 md:grid-cols-2">

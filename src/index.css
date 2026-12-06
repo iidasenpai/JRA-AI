@@ -134,6 +134,15 @@ body { background: #241d3f; color: #f2ecff; }
 .app-race-picker label { font-weight: 700; display: block; margin-bottom: 8px; }
 .app-race-picker > div { display: flex; gap: 8px; }
 .app-race-picker select { min-width: 0; flex: 1; padding: 10px; border-radius: 8px; }
+.app-race-nav { border-radius: 12px; padding: 12px; font-size: 13px; }
+.app-race-nav-label { font-weight: 700; margin-bottom: 8px; font-family: "DotGothic16", "M PLUS Rounded 1c", sans-serif; }
+.app-venue-tabs { display: flex; flex-wrap: wrap; gap: 6px; }
+.app-venue-tab { min-height: 44px; padding: 8px 16px; border-radius: 10px; font-size: 15px; font-weight: 800; font-family: "DotGothic16", "M PLUS Rounded 1c", sans-serif; }
+.app-rnum-tabs { display: flex; gap: 6px; margin-top: 8px; overflow-x: auto; padding: 2px 2px 6px; -webkit-overflow-scrolling: touch; scrollbar-width: thin; }
+.app-rnum-tab { flex: 0 0 auto; min-width: 54px; min-height: 44px; padding: 8px 6px; border-radius: 10px; font-size: 13px; font-weight: 800; font-family: "DotGothic16", "M PLUS Rounded 1c", sans-serif; }
+.app-rnum-tab:disabled { opacity: .38; }
+.app-rnum-dot { display: block; font-size: 7px; line-height: 1.2; color: #e4572e; }
+.app-race-nav-note { margin-top: 6px; font-size: 11px; line-height: 1.6; }
 .app-archive-filters { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px; }
 .app-archive-filters select { display: block; width: 100%; min-height: 44px; margin-top: 6px; border-radius: 8px; padding: 8px; }
 .app-archive-filters p { grid-column: 1/-1; font-size: 12px; }
@@ -159,6 +168,13 @@ body { background: #241d3f; color: #f2ecff; }
 .dark-app .app-stat-grid span { color: #c9bdf2; }
 .dark-app .app-stat-grid strong { color: #fff; }
 .dark-app .app-race-picker, .dark-app .app-archive-filters { border: 2px solid #0e0a1f; background: #2f2850; box-shadow: 4px 4px 0 rgba(8,5,20,.5); }
+.dark-app .app-race-nav { border: 2px solid #0e0a1f; background: #2f2850; box-shadow: 4px 4px 0 rgba(8,5,20,.5); }
+.dark-app .app-race-nav-label { color: #fdfaff; }
+.dark-app .app-venue-tab, .dark-app .app-rnum-tab { border: 2px solid #0e0a1f; color: #f2ecff; background: #382f5e; box-shadow: 3px 3px 0 rgba(8,5,20,.5); }
+.dark-app .app-venue-tab:active, .dark-app .app-rnum-tab:active { transform: translate(2px,2px); box-shadow: 1px 1px 0 rgba(8,5,20,.5); }
+.dark-app .app-venue-tab-active, .dark-app .app-rnum-tab-active { background: #7c6cf0; color: #ffffff; }
+.dark-app .app-rnum-tab:disabled { box-shadow: none; }
+.dark-app .app-race-nav-note { color: #c9bdf2; }
 .dark-app .app-flow-details { border: 2px solid #0e0a1f; background: #2f2850; }
 
 /* ---------- day (light) theme ---------- */
@@ -191,6 +207,12 @@ body { background: #241d3f; color: #f2ecff; }
 .light-app .app-stat-grid span { color: #7a6650; }
 .light-app .app-stat-grid strong { color: #3b2a1a; }
 .light-app .app-flow-details { background: #fffdf6; border: 2px solid #3b2a1a; box-shadow: 4px 4px 0 rgba(59,42,26,.8); }
+.light-app .app-race-nav { background: #fffdf6; border: 2px solid #3b2a1a; box-shadow: 5px 5px 0 rgba(59,42,26,.8); }
+.light-app .app-venue-tab, .light-app .app-rnum-tab { border: 2px solid #3b2a1a; color: #3b2a1a; background: #fff6df; box-shadow: 3px 3px 0 rgba(59,42,26,.8); }
+.light-app .app-venue-tab:active, .light-app .app-rnum-tab:active { transform: translate(2px,2px); box-shadow: 1px 1px 0 rgba(59,42,26,.8); }
+.light-app .app-venue-tab-active, .light-app .app-rnum-tab-active { background: #ffb84d; }
+.light-app .app-rnum-tab:disabled { box-shadow: none; }
+.light-app .app-race-nav-note { color: #7a6650; }
 .light-app .bg-white { background: #fffdf6; }
 .light-app .bg-gray-50, .light-app .bg-slate-50 { background-color: #fdf6e0 !important; }
 .light-app .bg-gray-100, .light-app .bg-slate-100 { background-color: #f7ead0 !important; }
