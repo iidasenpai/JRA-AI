@@ -83,6 +83,20 @@ const PixelHorse = ({ size = 34 }: { size?: number }) => (
   </svg>
 );
 
+// ---- 折りたたみセクション（表示専用。開閉状態は保存データ・計算に影響しない） ----
+const FoldSection = ({ title, sub, defaultOpen = false, plain = false, className = "", children }: { title: string; sub?: string; defaultOpen?: boolean; plain?: boolean; className?: string; children?: any }) => {
+  const [open, setOpen] = useState(defaultOpen);
+  return (
+    <div className={`app-fold ${plain ? "app-fold-plain" : ""} ${className}`}>
+      <button type="button" onClick={() => setOpen((v: boolean) => !v)} aria-expanded={open} className="app-fold-head">
+        <span className="app-fold-headtext"><span className="app-fold-title">{title}</span>{sub && <span className="app-fold-sub">{sub}</span>}</span>
+        <span className="app-fold-arrow" aria-hidden="true">{open ? "▲" : "▼"}</span>
+      </button>
+      {open && <div className="app-fold-body">{children}</div>}
+    </div>
+  );
+};
+
 const JRA_TRACKS = ["札幌", "函館", "福島", "新潟", "東京", "中山", "中京", "京都", "阪神", "小倉"];
 const GOINGS = ["良", "稍重", "重", "不良"];
 const RACE_CLASSES = ["新馬", "未勝利", "1勝", "2勝", "3勝", "OP", "L", "G3", "G2", "G1"];
@@ -2834,10 +2848,13 @@ export default function JRAPredictionTool() {
 <div className="mx-3 mt-3 rounded-lg border border-emerald-700 p-3 text-xs">
         <div className="rounded border border-sky-500 p-3 mb-3">
           <button disabled={!marketReady} onClick={importMarketFile} className="rounded bg-sky-700 px-3 py-2 font-bold">市場データを追記する</button>
-          <p className="text-xs mt-2">予想を固定したまま、単勝オッズ・人気・取得時刻・欠損理由を別保存します。取得はJSONの読み込みで行います。バックグラウンドでの自動取得はしません。</p>
-          <p className="text-xs">履歴 {marketHistory.length}件 ／ 30分間隔の取得目安：{savedRaces.filter(r=>marketDue(r,marketHistory,marketClock)).map(r=>`${r.track}${r.raceNumber}R`).join('、')||'なし'}</p>
-          {marketHistory.slice(-5).reverse().map((e,i)=><p key={i} className="text-xs">{e.raceDate} {e.track}{e.raceNumber}R：{marketReadiness(e)} ／ オッズ {e.snapshot.counts.withOdds}/{e.snapshot.counts.starters}頭 ／ {e.snapshot.capturedAt||'取得時刻不明'}{e.snapshot.issues.length?' ／ '+e.snapshot.issues.join('、'):''}{e.snapshot.missingReason?' ／ '+e.snapshot.missingReason:''}</p>)}
-          {marketMessage&&<p role="status" className="text-sm whitespace-pre-wrap">{marketMessage}</p>}
+          <p className="text-xs mt-2">履歴 {marketHistory.length}件 ／ 30分間隔の取得目安：{savedRaces.filter(r=>marketDue(r,marketHistory,marketClock)).map(r=>`${r.track}${r.raceNumber}R`).join('、')||'なし'}</p>
+          <FoldSection plain className="mt-2" title="市場データの詳細・履歴" sub="仕組みの説明と直近の取り込み履歴" defaultOpen={marketHistory.length>0}>
+            <p className="text-xs">予想を固定したまま、単勝オッズ・人気・取得時刻・欠損理由を別保存します。取得はJSONの読み込みで行います。バックグラウンドでの自動取得はしません。</p>
+            {marketHistory.length===0 && <p className="text-xs mt-2">取り込み履歴はまだありません。</p>}
+            {marketHistory.slice(-5).reverse().map((e,i)=><p key={i} className="text-xs mt-1">{e.raceDate} {e.track}{e.raceNumber}R：{marketReadiness(e)} ／ オッズ {e.snapshot.counts.withOdds}/{e.snapshot.counts.starters}頭 ／ {e.snapshot.capturedAt||'取得時刻不明'}{e.snapshot.issues.length?' ／ '+e.snapshot.issues.join('、'):''}{e.snapshot.missingReason?' ／ '+e.snapshot.missingReason:''}</p>)}
+          </FoldSection>
+          {marketMessage&&<p role="status" className="text-sm whitespace-pre-wrap mt-2">{marketMessage}</p>}
         </div>
         <button disabled={bulkSaving} onClick={importAutoSource} className="rounded bg-emerald-700 px-3 py-2 font-bold">取得データを読み込む</button>
         <div className="mt-2">まとめて取得したJSONを1回読み込み、レースを選んで使えます。過去の予想・結果は保持します。</div>
@@ -2849,9 +2866,11 @@ export default function JRAPredictionTool() {
           </label>
           <button disabled={bulkSaving} onClick={openSelectedSource} className="rounded bg-emerald-700 px-3 py-2 font-bold">選んだレースを開く</button>
           <button disabled={!loaded || bulkSaving} onClick={saveAllSourceRaces} className="rounded bg-indigo-600 px-3 py-3 font-bold text-white disabled:opacity-50">{bulkSaving?'一括保存中…':'未保存の全レースを予想・保存'}</button>
-          <div className="w-full text-slate-300">現在の評価設定でまとめて保存します。保存済み・発走済みのレースはスキップします。</div>
-          {sourceCollection.find(b=>sourceRaceKey(b)===sourceSelection)?.notes?.map((note,i)=><div key={i} className="w-full text-amber-300">{note}</div>)}
-          <div className="w-full text-slate-300">取得日時（日本時間）：{new Date(sourceCollection.find(b=>sourceRaceKey(b)===sourceSelection)?.acquiredAt).toLocaleString('ja-JP',{timeZone:'Asia/Tokyo'})}。オッズ・馬体重・馬場は取得時点の情報です。</div>
+          <FoldSection plain className="w-full" title="取得データの注記・取得日時" defaultOpen={false}>
+            <div className="text-xs leading-relaxed">現在の評価設定でまとめて保存します。保存済み・発走済みのレースはスキップします。</div>
+            {sourceCollection.find(b=>sourceRaceKey(b)===sourceSelection)?.notes?.map((note,i)=><div key={i} className="mt-1 text-xs leading-relaxed text-amber-300">{note}</div>)}
+            <div className="mt-1 text-xs leading-relaxed">取得日時（日本時間）：{new Date(sourceCollection.find(b=>sourceRaceKey(b)===sourceSelection)?.acquiredAt).toLocaleString('ja-JP',{timeZone:'Asia/Tokyo'})}。オッズ・馬体重・馬場は取得時点の情報です。</div>
+          </FoldSection>
         </div>}
         {sourceMessage&&<div role="status" className="mt-3 whitespace-pre-wrap">{sourceMessage}</div>}
       </div>
@@ -3027,12 +3046,7 @@ export default function JRAPredictionTool() {
           <div className="mt-2 text-[10px] leading-relaxed text-gray-500">入力できない欄は空のままでOKです。「出馬表（詳細）」では、脚質・近5走通過順・当該距離/コース/道悪実績・馬体増減・騎手コンビ・休養・パドックを自動抽出します。実績指数は小標本を50へ縮め、1戦だけの好走を過大評価しません。</div>
         </div>}
       </div>
-<div className="mx-3 mt-3 overflow-hidden rounded-xl border border-sky-200 bg-white shadow-sm">
-        <div className="bg-sky-50 px-4 py-3">
-          <div className="text-sm font-black text-sky-900">⚖️ 馬体重だけ後から反映</div>
-          <div className="mt-0.5 text-[10px] text-sky-700">事前予想後、馬体重発表時に一覧を貼るだけ。増減を反映して全頭を自動再計算します。</div>
-        </div>
-        <div className="p-3">
+<FoldSection className="mx-3 mt-3" title="⚖️ 馬体重だけ後から反映" sub="事前予想後、馬体重発表時に一覧を貼るだけ。増減を反映して全頭を自動再計算します。" defaultOpen={false}>
           <textarea
             rows={4}
             value={bodyWeightText}
@@ -3045,8 +3059,7 @@ export default function JRAPredictionTool() {
             <button onClick={()=>setBodyWeightText("")} className="rounded-lg border border-gray-300 bg-white px-3 py-2 text-xs font-bold text-gray-600">クリア</button>
           </div>
           <div className="mt-2 text-[10px] leading-relaxed text-gray-500">出馬表をそのまま貼り付けできます。馬番と馬体重・増減だけを自動抽出し、馬名・騎手・オッズ・人気・タイム指数・調教・コメント等は上書きしません。</div>
-        </div>
-      </div>
+      </FoldSection>
 <div id="horse-evaluation" className="mx-3 mt-3 scroll-mt-24">
         <div className="mb-2 flex items-center justify-between gap-2"><div><div className="text-sm font-black text-gray-800">全頭評価・編集</div><div className="text-[10px] text-gray-500">横にスワイプして各指数を確認できます</div></div><button onClick={()=>scrollToSection("buy-decision")} className="shrink-0 rounded-lg bg-emerald-600 px-3 py-2 text-[11px] font-black text-white shadow-sm">AI予想を見る →</button></div>
       <div className="bg-white rounded-xl shadow-sm border border-gray-200 overflow-x-auto">
@@ -3183,13 +3196,13 @@ export default function JRAPredictionTool() {
         </table>
       </div>
       </div>
-<div className="mx-3 mt-2 text-xs text-gray-400 leading-relaxed">
-        <div>※不足項目は「不足項目を補完」で中立値（適性50・馬体増減0）を自動入力できます。実データがある項目は上書きしません。</div>
-        ※総合指数 = タイム4軸 ＋ 近走トレンド ＋ スタート/追走/上がり ＋ 展開・調教・馬場・クラス・騎手・枠・馬体重・血統・状態補正
+<FoldSection plain className="mx-3 mt-2" title="総合指数の見方・補足" defaultOpen={false}>
+        <div className="text-xs leading-relaxed">※不足項目は「不足項目を補完」で中立値（適性50・馬体増減0）を自動入力できます。実データがある項目は上書きしません。</div>
+        <div className="mt-1 text-xs leading-relaxed">※総合指数 = タイム4軸 ＋ 近走トレンド ＋ スタート/追走/上がり ＋ 展開・調教・馬場・クラス・騎手・枠・馬体重・血統・状態補正
         {surface === "芝" && agariBonus ? " ＋ 上がり補正" : ""}
-        {effOddsOn ? ` ＋ 市場人気補正（低オッズを弱く加点・上限あり）${oddsOn ? "" : "※オッズ・人気データが半数以上そろっているため自動で有効"}` : ""}。
-        「未」は全体最高から自動推定した参考値です。解析後は「レースを保存」、レース終了後は「保存済みレース」から結果を入力します。
-      </div>
+        {effOddsOn ? ` ＋ 市場人気補正（低オッズを弱く加点・上限あり）${oddsOn ? "" : "※オッズ・人気データが半数以上そろっているため自動で有効"}` : ""}。</div>
+        <div className="mt-1 text-xs leading-relaxed">「未」は全体最高から自動推定した参考値です。解析後は「レースを保存」、レース終了後は「保存済みレース」から結果を入力します。</div>
+      </FoldSection>
 </main>}
 {appPage==="prediction" && <main id="page-prediction" role="tabpanel" aria-labelledby="tab-prediction" className="app-page" tabIndex={-1}>
 <div className="app-page-heading"><h1>AI予想</h1><p>信頼度・注目馬・買い目・展開を確認</p></div>
@@ -3208,7 +3221,7 @@ export default function JRAPredictionTool() {
       </div>
 <div className="app-empty mx-3 mt-3"><h2>今回の印 {ranked.filter(h=>h._autoMark && h.mark!=="消").length}頭</h2><p>{selectionOrder(ranked).filter(h=>h._autoMark).map(h=>`${h._autoMark} ${h.umaban} ${h.name}`).join(' ／ ')||'評価待ち'}</p><p>上位3頭を維持し、相手は出走頭数に応じて追加します（8頭以下5頭・9〜12頭6頭・13〜16頭7頭・17頭以上8頭）。</p></div>
 <RunningTrendPanel file={runningTrend} report={runningTrendReport} enabled={runningTrendOn} onToggle={setRunningTrendOn} onImport={importRunningTrend} message={runningTrendMessage} ranked={ranked} baseline={baselineRanked} />
-<ContextReferencePanel value={contextReference} />
+<ContextReferencePanel key={`${raceDate}|${track}|${raceNumber}`} value={contextReference} />
 {activeSavedRaceId && (()=>{const r=savedRaces.find(x=>x.id===activeSavedRaceId);return r?<div className="mx-3 mt-3 rounded-lg border border-indigo-500 p-3 text-xs"><div className="font-bold">保存した予想（回顧・成績の基準）</div><div className="mt-1">{predictionOrder(r).filter(h=>h.mark).map(h=>`${h.mark}${h.umaban} ${h.name}`).join(" ／ ")}</div><div className="mt-1">以下の全頭評価は現行方式による参考再評価です。結果登録で保存予想を上書きしません。</div><button onClick={correctRaceIdentity} className="mt-2 rounded bg-indigo-700 p-2">入力中の開催日・Rで開催情報を訂正</button></div>:null;})()}
 {!buyDecision.main && <div className="app-empty mx-3 mt-3"><h2>予想に必要なデータを入力してください</h2><p>取得データを読み込むか、入力ページで出走馬と指数を入力すると予想が表示されます。</p><button type="button" onClick={()=>openPage("input")} className="app-action">入力ページへ</button></div>}
 {buyDecision.main && (

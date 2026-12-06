@@ -220,7 +220,7 @@ body { background: #241d3f; color: #f2ecff; }
 .light-app .text-gray-700, .light-app .text-slate-700 { color: #57452e !important; }
 .light-app .text-gray-600, .light-app .text-slate-600 { color: #6b573f !important; }
 .light-app .text-gray-500, .light-app .text-slate-500 { color: #7d6a52 !important; }
-.light-app .text-gray-400, .light-app .text-slate-400 { color: #97836a !important; }
+.light-app .text-gray-400, .light-app .text-slate-400 { color: #7d6a52 !important; }
 .light-app .border-gray-100, .light-app .border-gray-200, .light-app .border-gray-300, .light-app .border-slate-200 { border-color: #d9c8a3; }
 .light-app .bg-white[class~="border"], .light-app .bg-gray-50[class~="border"] { border-color: #3b2a1a; }
 .light-app input:not([type="range"]):not([type="checkbox"]), .light-app select, .light-app textarea { color: #33241a; background: #fffef9; border-color: #b39d77; }
@@ -315,3 +315,34 @@ body { background: #241d3f; color: #f2ecff; }
 .dark-app .course-rank-reference summary{color:#c9bdf2}
 .dark-app .course-rank-note{color:#a79ad6}
 @media(max-width:480px){.course-performance{padding:16px}.course-rank-card{padding:12px}.course-rank-top{gap:9px}.course-rank-rate strong{font-size:24px}.course-performance .course-rank-controls select{font-size:16px}}
+
+/* ---------- collapsible sections (accordion, display only) ---------- */
+.app-fold { border-radius: 14px; }
+.app-fold-head { width: 100%; display: flex; align-items: flex-start; gap: 8px; text-align: left; cursor: pointer; padding: 12px 14px; background: none; border: none; color: inherit; }
+.app-fold-headtext { flex: 1; min-width: 0; }
+.app-fold-title { font-family: "DotGothic16", "M PLUS Rounded 1c", sans-serif; font-size: 15px; font-weight: 800; letter-spacing: .03em; }
+.app-fold-sub { display: block; margin-top: 2px; font-size: 11px; font-weight: 500; line-height: 1.6; }
+.app-fold-arrow { flex: none; font-size: 12px; padding-top: 4px; }
+.app-fold-body { padding: 0 14px 14px; }
+.light-app .app-fold { background: #fffdf6; border: 2px solid #3b2a1a; box-shadow: 4px 4px 0 rgba(59,42,26,.8); color: #3a2c20; }
+.light-app .app-fold-sub { color: #7a6650; }
+.dark-app .app-fold { background: #2f2850; border: 2px solid #0e0a1f; box-shadow: 4px 4px 0 rgba(8,5,20,.5); color: #f2ecff; }
+.dark-app .app-fold-sub { color: #c9bdf2; }
+.light-app .app-fold-plain, .dark-app .app-fold-plain { box-shadow: none; background: transparent; }
+.light-app .app-fold-plain { border-color: #d9c8a3; }
+.dark-app .app-fold-plain { border-color: #574a8f; }
+
+/* ---------- pale accent text: legibility fixes ---------- */
+/* Day theme: pale utility text colors (authored against dark panels) are too light on cream. */
+.light-app [class~="text-slate-200"], .light-app [class~="text-slate-300"] { color: #57452e !important; }
+.light-app [class~="text-gray-200"], .light-app [class~="text-gray-300"] { color: #7d6a52 !important; }
+.light-app [class~="text-amber-300"], .light-app [class~="text-amber-400"], .light-app [class~="text-amber-500"], .light-app [class~="text-amber-600"] { color: #92400e !important; }
+.light-app [class~="text-yellow-300"], .light-app [class~="text-yellow-400"], .light-app [class~="text-yellow-500"] { color: #92400e !important; }
+.light-app [class~="text-sky-300"], .light-app [class~="text-sky-400"] { color: #075985 !important; }
+.light-app [class~="text-cyan-300"], .light-app [class~="text-cyan-400"] { color: #155e75 !important; }
+.light-app [class~="text-red-500"] { color: #c81e1e !important; }
+/* The race-flow panel stays dark in the day theme: keep its chip text light. */
+.light-app #race-flow .text-slate-200 { color: #f2ecff !important; }
+.light-app #race-flow .text-slate-300 { color: #cbd5e1 !important; }
+.light-app #race-flow .text-cyan-300 { color: #8fe3ff !important; }
+.light-app #race-flow .text-amber-600 { color: #fbbf24 !important; }

@@ -3,11 +3,16 @@ import React from 'react';
 import {compareContextReferences} from './contextReference';
 const box={background:'#0f172a',color:'#e2e8f0',border:'1px solid #64748b',borderRadius:16,padding:16,margin:12};
 const result=s=>s.runs?`${s.places}/${s.runs}走が3着内`:'資料なし';
+const headButton={display:'flex',width:'100%',alignItems:'center',justifyContent:'space-between',gap:8,background:'none',border:'none',padding:0,cursor:'pointer',color:'#e2e8f0',textAlign:'left'};
 export function ContextReferencePanel({value}) {
+  const t=value?.trend,e=value?.explanation;
+  // 折りたたみは表示専用。週末傾向か馬別実績のデータがある場合だけ開いた状態を初期値にする。
+  const hasData=!!value&&((t?.races>0)||(value.horses||[]).some(h=>h.profile?.totalRuns>0));
+  const [open,setOpen]=React.useState(()=>hasData);
   if(!value)return null;
-  const t=value.trend,e=value.explanation;
   return <section style={box} aria-label="蓄積実績と週末傾向">
-    <h2 style={{fontSize:18,fontWeight:800}}>蓄積実績・同じ開催週の参考情報</h2>
+    <button type="button" onClick={()=>setOpen(v=>!v)} aria-expanded={open} style={headButton}><span style={{fontSize:18,fontWeight:800}}>蓄積実績・同じ開催週の参考情報</span><span aria-hidden="true">{open?'▲':'▼'}</span></button>
+    {open&&<div>
     <p style={{color:'#cbd5e1',fontSize:13,marginTop:8}}>ファイルを読み込むだけで照合します。現在の点数・印は維持し、追加情報を使う参考候補を別保存します。</p>
     {e&&<div style={{marginTop:14,padding:14,background:'#16243a',border:'1px solid #94a3b8',borderRadius:12,lineHeight:1.8}}>
       <h3 style={{fontSize:17,fontWeight:800,color:'#fff'}}>条件・展開の見立て（参考）</h3>
@@ -35,12 +40,15 @@ export function ContextReferencePanel({value}) {
       <p style={{fontSize:12}}>検証用補正：馬実績 {h.horseAdj.toFixed(2)} ／ 週末 {h.weekendAdj.toFixed(2)}</p>
       {h.profile.latest.map(r=><p key={`${r.date}|${r.track}|${r.raceNumber}`} style={{fontSize:13,marginTop:6}}>{r.date} {r.track}{r.raceNumber}R {r.surface}{r.distance}m・{r.going||'馬場未収録'} ／ {r.finish?r.finish+'着':r.outcomeKnown?'着外・順位未収録':r.entryStatus||'順位未収録'}{r.positions?.length?' ／ 通過 '+r.positions.join('-'):''}{r.agari?' ／ 上がり '+r.agari:''}</p>)}
     </details>)}</details>
+    </div>}
   </section>;
 }
 export function ContextReferenceResults({records}) {
   const s=compareContextReferences(records);
-  return <section style={box}><h2 style={{fontSize:17,fontWeight:800}}>追加情報の参考候補を検証</h2><p style={{marginTop:8}}>事前固定 {s.races}R ／ 順位が変わった記録 {s.changed}R</p>
+  // 折りたたみは表示専用。検証できる記録がある場合だけ開いた状態を初期値にする。
+  const [open,setOpen]=React.useState(()=>s.races>0);
+  return <section style={box}><button type="button" onClick={()=>setOpen(v=>!v)} aria-expanded={open} style={headButton}><span style={{fontSize:17,fontWeight:800}}>追加情報の参考候補を検証</span><span aria-hidden="true">{open?'▲':'▼'}</span></button>{open&&<div><p style={{marginTop:8}}>事前固定 {s.races}R ／ 順位が変わった記録 {s.changed}R</p>
     <div style={{overflowX:'auto',marginTop:10}}><table style={{width:'100%',fontSize:14}}><thead><tr><th>指標</th><th>現行</th><th>参考候補</th></tr></thead><tbody>{[['◎相当の勝利',s.baseWins,s.referenceWins],['◎相当の3着内',s.basePlaces,s.referencePlaces],['上位5頭で全捕捉',s.baseTop5,s.referenceTop5]].map(([label,a,b])=><tr key={label}><td style={{padding:'8px 0'}}>{label}</td><td style={{textAlign:'center'}}>{a}/{s.races}</td><td style={{textAlign:'center'}}>{b}/{s.races}</td></tr>)}</tbody></table></div>
-    <p style={{fontSize:12,color:'#cbd5e1',marginTop:8}}>保存時の参考候補だけを比較。旧記録には後から参考順位を付けず、自動採用もしません。</p>
+    <p style={{fontSize:12,color:'#cbd5e1',marginTop:8}}>保存時の参考候補だけを比較。旧記録には後から参考順位を付けず、自動採用もしません。</p></div>}
   </section>;
 }
