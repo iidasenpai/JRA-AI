@@ -55,6 +55,34 @@ const wakuOf = (umaban, totalStarters = 18) => {
   return 8;
 };
 
+// ---- かわいいピクセル馬（ドット絵・装飾専用） ----
+const PIXEL_HORSE_ROWS = [
+  "..........................",
+  "....................B.....",
+  "...................BB.....",
+  "..................BBBB....",
+  ".................MBEBB....",
+  "................MBBBBBB...",
+  "...............MBBBBB.....",
+  "..............MBBBB.......",
+  "..M..........MBBBBBB......",
+  ".MMM.......BBBBBBBBBB.....",
+  "..MMMMBBBBBBBBBBBBBBB.....",
+  "....BBBBBBBBBBBBBBBBBB....",
+  ".....BBBBBBBBBBBBBBBB.....",
+  ".....BB...BB....BB...BB...",
+  ".....BB...BB....BB...BB...",
+  ".....BB...BB....BB...BB...",
+  ".....BB...BB....BB...BB...",
+  "....MMM...MMM...MMM...MMM.",
+];
+const PIXEL_HORSE_COLORS: { [key: string]: string } = { B: "#cf8438", M: "#6e4520", E: "#2a1a0c" };
+const PixelHorse = ({ size = 34 }: { size?: number }) => (
+  <svg className="pixel-horse" width={size} height={Math.round((size * 18) / 26)} viewBox="0 0 26 18" aria-hidden="true" shapeRendering="crispEdges">
+    {PIXEL_HORSE_ROWS.map((row, y) => row.split("").map((c, x) => PIXEL_HORSE_COLORS[c] ? <rect key={`${x}-${y}`} x={x} y={y} width={1.02} height={1.02} fill={PIXEL_HORSE_COLORS[c]} /> : null))}
+  </svg>
+);
+
 const JRA_TRACKS = ["札幌", "函館", "福島", "新潟", "東京", "中山", "中京", "京都", "阪神", "小倉"];
 const GOINGS = ["良", "稍重", "重", "不良"];
 const RACE_CLASSES = ["新馬", "未勝利", "1勝", "2勝", "3勝", "OP", "L", "G3", "G2", "G1"];
@@ -2792,7 +2820,7 @@ export default function JRAPredictionTool() {
 
   return (
     <div className={`${nightMode?"dark-app":"light-app"} min-h-screen app-shell pb-16`}>
-<header className="app-header"><div className="app-brand">JRA タイム指数予想帳</div><div className="app-header-meta">中央競馬対応版</div><button type="button" className="app-theme-toggle" onClick={()=>setNightMode(v=>!v)} aria-label={nightMode?"昼表示に切り替え":"夜表示に切り替え"}>{nightMode?"☀ 昼表示":"☾ 夜表示"}</button>{status && <div role="status" className="app-status">{status}</div>}</header>
+<header className="app-header"><div className="app-brand"><PixelHorse />JRA タイム指数予想帳</div><div className="app-header-meta">中央競馬対応版</div><button type="button" className="app-theme-toggle" onClick={()=>setNightMode(v=>!v)} aria-label={nightMode?"昼表示に切り替え":"夜表示に切り替え"}>{nightMode?"☀ 昼表示":"☾ 夜表示"}</button>{status && <div role="status" className="app-status">{status}</div>}</header>
 {isDeploymentUrl && (
         <div className="mx-3 mt-3 rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs leading-relaxed text-amber-900">
           <div className="font-black">⚠ このURLはDeployment固有URLです</div>
