@@ -1,4 +1,4 @@
-import {buildMarketSnapshot,isoOrNull} from './marketSnapshot';
+import {buildMarketSnapshot,isoOrNull,marketSourceEntry} from './marketSnapshot';
 import type {MarketSnapshot} from './marketSnapshot';
 const key=(r:any)=>`${r.raceDate}|${r.track}|${Number(r.raceNumber)}`;
 const roster=(rows:any[])=>JSON.stringify(rows.map(h=>[String(h.umaban),String(h.name).normalize('NFKC').replace(/[\s・･]/g,'')]).sort((a,b)=>Number(a[0])-Number(b[0])));
@@ -25,20 +25,53 @@ function entry(r:any,receivedAt:string,now:number):MarketEntry{
  if(r.sourceUrl){const u=new URL(r.sourceUrl);if(u.protocol!=='https:'||u.username||u.password)throw Error('市場取得元はHTTPSで指定してください');}
  return {raceDate:r.raceDate,track:r.track,raceNumber:String(r.raceNumber),scheduledStart:start,receivedAt,snapshot:buildMarketSnapshot({rows:r.rows,capturedAt:r.capturedAt??null,siteUpdatedAt:r.siteUpdatedAt,sourceName:r.sourceName,sourceUrl:r.sourceUrl,missingReason:r.missingReason})};
 }
-// 独立した追記履歴。予想・lock・馬データのoddsは書き換えない。
-export function appendMarketCollection(history:MarketEntry[],data:any,savedRaces:any[],now=Date.now()):MarketEntry[]{
+// 独立した追記履歴。保存済み予想・lock自体は書き換えない。
+// 照合先は保存済みレースに加え、読み込み済みの取得データ（未保存）も許可する。
+// これにより「予想ファイル→オッズだけファイル→一括保存」の順で、保存前の
+// 予想計算にも朝オッズを反映できる。同一レースが両方にある場合は、
+// 発走日時と馬番・馬名が一致するもの同士だけを同一レースとして扱う。
+export function appendMarketCollection(history:MarketEntry[],data:any,savedRaces:any[],now=Date.now(),referenceRaces:any[]=[]):MarketEntry[]{
  if(data?.type!=='jra-ai-market-collection'||data.version!==1||!Array.isArray(data.races)||!data.races.length||data.races.length>72)throw Error('中央版の市場データJSONを指定してください');
  const at=new Date(now).toISOString(),additions:MarketEntry[]=[];
- for(const r of data.races){const e=entry(r,at,now);const matches=savedRaces.filter(s=>key(s)===key(e));
-  if(matches.length!==1)throw Error(`${e.track}${e.raceNumber}R：保存済み予想がないか重複しています`);
-  if(isoOrNull(matches[0].scheduledStart)!==e.scheduledStart||roster(matches[0].horses)!==roster(r.rows))throw Error(`${e.track}${e.raceNumber}R：保存予想と発走日時・馬番・馬名が一致しません`);
+ const references=[...(savedRaces||[]),...(referenceRaces||[])];
+ for(const r of data.races){const e=entry(r,at,now);const matches=references.filter(s=>key(s)===key(e));
+  if(!matches.length)throw Error(`${e.track}${e.raceNumber}R：先に予想ファイルを読み込むか、保存済み予想を用意してください`);
+  const valid=matches.filter(m=>isoOrNull(m.scheduledStart)===e.scheduledStart&&Array.isArray(m.horses)&&roster(m.horses)===roster(r.rows));
+  if(!valid.length)throw Error(`${e.track}${e.raceNumber}R：予想データと発走日時・馬番・馬名が一致しません`);
+  if(valid.length!==matches.length&&new Set(matches.map(m=>`${isoOrNull(m.scheduledStart)}|${Array.isArray(m.horses)?roster(m.horses):''}`)).size>1)throw Error(`${e.track}${e.raceNumber}R：照合先の予想データ同士が一致しません`);
   if(![...history,...additions].some(old=>key(old)===key(e)&&JSON.stringify(old.snapshot)===JSON.stringify(e.snapshot)))additions.push(e);
  }
  return [...history,...additions];
 }
+// 対象レースに使える最新のオッズ取得。発走後の取得は予想計算へ反映しない。
+export function latestMarketEntry(history:MarketEntry[],race:any):MarketEntry|null{
+ if(!race?.raceDate||!race?.track||!race?.raceNumber)return null;
+ const start=Date.parse(race.scheduledStart||'');
+ const rows=(history||[]).filter(e=>key(e)===key(race)).filter(e=>{
+   const captured=Date.parse(e.snapshot.capturedAt||''),received=Date.parse(e.receivedAt||'');
+   if(Number.isFinite(start)&&Number.isFinite(captured)&&captured>=start)return false;
+   if(Number.isFinite(start)&&!Number.isFinite(captured)&&Number.isFinite(received)&&received>=start)return false;
+   return true;
+ }).sort((a,b)=>{
+   const at=Date.parse(a.snapshot.capturedAt||a.receivedAt||''),bt=Date.parse(b.snapshot.capturedAt||b.receivedAt||'');
+   return bt-at||Date.parse(b.receivedAt||'')-Date.parse(a.receivedAt||'');
+ });
+ return rows[0]||null;
+}
+// 馬データへオッズ・人気だけを重ねる。馬番・馬名が完全一致する場合のみ。
+// 元の馬オブジェクトや保存済み予想は変更しない。
+export function applyMarketToHorses(horses:any[],entry:MarketEntry|null):any[]{
+ if(!entry||!Array.isArray(horses)||roster(horses)!==roster(entry.snapshot.rows))return horses;
+ const byUmaban=new Map(entry.snapshot.rows.map(r=>[String(r.umaban),r]));
+ const source=marketSourceEntry(entry.snapshot);
+ return horses.map(h=>{const r=byUmaban.get(String(h.umaban));if(!r)return h;
+   const inputSources=[...(h.inputSources||[]).filter((x:any)=>x?.kind!=='market'),...(source?[source]:[])];
+   return {...h,odds:r.odds,ninki:r.ninki,inputSources,_marketCapturedAt:entry.snapshot.capturedAt,_marketReceivedAt:entry.receivedAt};
+ });
+}
 export type MarketImportReport={index:number;label:string;status:'added'|'duplicate'|'rejected';reason:string};
 // レース単位の採否。拒否したレースを補完せず、正常なレースだけを追記する。
-export function importMarketCollection(history:MarketEntry[],data:any,savedRaces:any[],now=Date.now()){
+export function importMarketCollection(history:MarketEntry[],data:any,savedRaces:any[],now=Date.now(),referenceRaces:any[]=[]){
  if(data?.type!=='jra-ai-market-collection'||data.version!==1||!Array.isArray(data.races)||!data.races.length||data.races.length>72)throw Error('中央版の市場データJSONを指定してください');
  let next=[...history];const report:MarketImportReport[]=[];
  for(const [index,r] of data.races.entries()){
@@ -46,7 +79,7 @@ export function importMarketCollection(history:MarketEntry[],data:any,savedRaces
   try{
    const saved=savedRaces.filter(x=>key(x)===key(r));
    if(saved.length===1&&(!Array.isArray(saved[0].horses)||saved[0].horses.some(h=>!h?.name?.trim())))throw Error('保存側の馬名が不足しています。元資料で保存レースを確認してください');
-   const appended=appendMarketCollection(next,{...data,races:[r]},savedRaces,now);
+   const appended=appendMarketCollection(next,{...data,races:[r]},savedRaces,now,referenceRaces);
    report.push({index,label,status:appended.length===next.length?'duplicate':'added',reason:appended.length===next.length?'同一取得を保存済み':'追記しました'});next=appended;
   }catch(e){report.push({index,label,status:'rejected',reason:e instanceof Error?e.message:'レースの形式が不正です'});}
  }

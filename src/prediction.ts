@@ -8,6 +8,22 @@ const STYLE_PACE_SCORE = {
   H: { "逃": -1.8, "先": -0.6, "差": 1.5, "追": 1.0 },
 };
 const clamp=(v,lo,hi)=>Math.max(lo,Math.min(hi,v));
+// 2026-12-10検証（390レース、前半172Rで探索・後半218Rで確認）で採用した
+// 基礎指数の重み。best/distは外れ値と欠損代替(best-5)で二重に効くため0にし、
+// 安定したavg5を中心にする。◎3着内54.4→57.2%、全捕捉39.0→40.8%。
+export const DEFAULT_WEIGHTS = { best: 0, avg5: 40, dist: 0, course: 20 };
+// 旧デフォルト（コード初期値と、ユーザーの保存設定として確認できた値）。
+// 保存済みレースのweightsは移行対象にせず、現在の設定値だけを移行する。
+export const LEGACY_WEIGHT_SETS = [
+  { best: 35, avg5: 20, dist: 25, course: 20 },
+  { best: 35, avg5: 20, dist: 36, course: 20 },
+];
+export function migrateWeights(weights){
+  if(!weights || typeof weights!=="object") return {...DEFAULT_WEIGHTS};
+  const current={best:Number(weights.best),avg5:Number(weights.avg5),dist:Number(weights.dist),course:Number(weights.course)};
+  if(Object.values(current).some(v=>!Number.isFinite(v))) return {...DEFAULT_WEIGHTS};
+  return LEGACY_WEIGHT_SETS.some(old=>Object.keys(old).every(k=>current[k]===old[k])) ? {...DEFAULT_WEIGHTS} : current;
+}
 // 指数の絶対上限。359レースの保存データでは正当な指数の最大は128
 // (2026-11-29 ジャパンカップ)で、141以上の値は障害戦など別条件の指数が
 // 混入した異常値だった。130を超える中核指数(全体/5走平均/距離/コース)は
@@ -326,7 +342,9 @@ export function rankHorses(computed,{surface,oddsOn,experimentalOn=false,running
     const supportScore=(h:any)=>{
       const modelRank=(rankMap.get(h.id)??99)+1;
       const pop=num(h.ninki);
-      let sc=Math.max(0,11-modelRank)*0.75;
+      // 2026-12-10検証: 順位項は相手選定で逆効果の疑いがあり、新重みでは半減
+      // (0.75→0.375)で全捕捉40.8→42.3%（前半・後半とも改善）だった。
+      let sc=Math.max(0,11-modelRank)*0.375;
       if(effOddsOn && pop!==null) sc += pop<=3?4.0:pop<=5?2.5:pop<=7?0.8:0;
       sc += pct(h._detailDistanceFit,distVals)*3.2;
       sc += pct(h._detailCourseFit,courseVals)*1.8;

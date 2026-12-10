@@ -118,7 +118,7 @@ export const replayLearning = (input,initial,learn) => {
   const races=migrateRaces(input);let next={...initial};const history=[];const ledger=new Map();
   const sorted=[...races].filter(r=>eligibleRace(r)&&r.learningEnabledAtResult!==false&&r.learningOn!==false).sort((a,b)=>String(a.predictionSnapshot?.capturedAt||a.savedAt).localeCompare(String(b.predictionSnapshot?.capturedAt||b.savedAt))||a.id.localeCompare(b.id));
   for(const r of sorted){
-    const order=resultNumbers(r);const hs=predictionHorses(r).map(raw=>{const h=cleanHorse(raw);return {...h,finish:order.includes(String(h.umaban))?String(order.indexOf(String(h.umaban))+1):'',_oddsOn:r.oddsOn};});
+    const order=resultNumbers(r);const predHorses=predictionHorses(r);const marketOk=predHorses.filter(h=>strictNumber(h.odds)!==null&&strictNumber(h.ninki)!==null).length;const effectiveOddsOn=!!r.oddsOn||(predHorses.length>0&&marketOk>=Math.max(1,Math.floor(predHorses.length/2)));const hs=predHorses.map(raw=>{const h=cleanHorse(raw);return {...h,finish:order.includes(String(h.umaban))?String(order.indexOf(String(h.umaban))+1):'',_oddsOn:effectiveOddsOn};});
     const before={...next};const res=learn(hs,r.paceType||'M',next);next=res.next;
     const entry={raceId:r.id,title:r.title,at:r.completedAt||r.savedAt,resultOrder:order.join('-'),modelVersion:MODEL_VERSION,before,after:{...next},changes:res.changes};
     history.push(entry);ledger.set(r.id,entry);

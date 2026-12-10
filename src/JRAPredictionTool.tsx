@@ -1,5 +1,5 @@
 import {selectionOrder} from './selection';
-import {importMarketCollection,restoreMarketHistory,marketDue,marketReadiness} from './jraMarket';
+import {importMarketCollection,restoreMarketHistory,marketDue,marketReadiness,latestMarketEntry,applyMarketToHorses} from './jraMarket';
 import {validateRunningTrend,prepareRunningTrend} from './runningTrend';
 import {RunningTrendPanel} from './RunningTrendPanel';
 import {buildHorseArchive,mergeArchiveHistory} from './horseArchive';
@@ -12,7 +12,7 @@ import { planBulkSave } from "./bulkSave";
 import { validateSourceBundle, validateSourceCollection, sourceRaceKey } from "./sourceIngestion";
 import { validateResultCollection, planResultImport } from "./resultIngestion";
 import { learnFromRace } from "./learning";
-import { computeHorses,rankHorses,marketDataStatus } from "./prediction";
+import { computeHorses,rankHorses,marketDataStatus,DEFAULT_WEIGHTS,migrateWeights } from "./prediction";
 import { MODEL_VERSION, strictNumber, parseBodyDelta, cleanHorse, migrateRaces, predictionHorses, predictionOrder, predictionFavorite, actualHorses, resultNumbers, reviewOf, eligibleRace, replayLearning, freezePrediction, eventKey, evaluateRecords, midPercentile, confidenceAssessment } from "./integrity";
 
 // ---- JRA公式に合わせた8枠カラー / 枠割り ----
@@ -337,7 +337,8 @@ export default function JRAPredictionTool() {
   const [learned, setLearned] = useState({ ...DEFAULT_LEARNED });
   const [historyCount, setHistoryCount] = useState(0);
   const [horses, setHorses] = useState([]);
-  const [weights, setWeights] = useState({ best: 35, avg5: 20, dist: 25, course: 20 });
+  const [weights, setWeights] = useState({...DEFAULT_WEIGHTS});
+  const [weightsMigrated,setWeightsMigrated]=useState(false);
   const [agariBonus, setAgariBonus] = useState(true); // 芝で上がり重視
   const [oddsOn, setOddsOn] = useState(false);
   const [experimentalOn,setExperimentalOn]=useState(false);
@@ -401,7 +402,7 @@ export default function JRAPredictionTool() {
   const importMarketFile=()=>{
     const input=document.createElement('input');input.type='file';input.accept='.json,application/json';
     input.onchange=async()=>{if(!input.files?.[0]||marketImportLock.current||!marketReady)return;marketImportLock.current=true;
-      try{const data=JSON.parse(await input.files[0].text());const result=importMarketCollection(marketHistory,data,savedRaces);const next=result.history;if(next.length!==marketHistory.length)await window.storage.set('jra-market-history',JSON.stringify(next));setMarketHistory(next);setMarketMessage(result.report.map(r=>`${r.label}：${r.status==='rejected'?'拒否':r.status==='duplicate'?'保存済み':'追加'} — ${r.reason}`).join('\n'));}catch(e){setMarketMessage(e.message||'市場データを取り込めませんでした');}finally{marketImportLock.current=false;}};input.click();
+      try{const data=JSON.parse(await input.files[0].text());const references=[...sourceCollection.map((b:any)=>b.race),...(raceDate&&raceNumber&&horses.length?[{raceDate,track,raceNumber,scheduledStart,horses}]:[])];const result=importMarketCollection(marketHistory,data,savedRaces,Date.now(),references);const next=result.history;if(next.length!==marketHistory.length)await window.storage.set('jra-market-history',JSON.stringify(next));setMarketHistory(next);const currentEntry=latestMarketEntry(next,{raceDate,track,raceNumber,scheduledStart});if(currentEntry&&horses.length)setHorses((prev:any[])=>applyMarketToHorses(prev,currentEntry));setMarketMessage(result.report.map(r=>`${r.label}：${r.status==='rejected'?'拒否':r.status==='duplicate'?'保存済み':'追加'} — ${r.reason}`).join('\n')+'\nオッズ・人気は予想計算へ反映します（保存済みの印自体は書き換えません）。');}catch(e){setMarketMessage(e.message||'オッズだけファイルを取り込めませんでした');}finally{marketImportLock.current=false;}};input.click();
   };
   const [marketClock,setMarketClock]=useState(Date.now());
   useEffect(()=>{const timer=setInterval(()=>setMarketClock(Date.now()),30000);return()=>clearInterval(timer);},[]);
@@ -476,7 +477,7 @@ export default function JRAPredictionTool() {
             if (repaired.length >= 5 || usable.length >= 5 || repaired.length === 0) setHorses(repaired);
             else setHorses([]);
           }
-          if (data.weights) setWeights(data.weights);
+          if (data.weights) setWeights(data.weightsMigrated20261210?data.weights:migrateWeights(data.weights));setWeightsMigrated(true);
           if (data.agariBonus !== undefined) setAgariBonus(data.agariBonus);
           if (data.oddsOn !== undefined) setOddsOn(data.oddsOn);setExperimentalOn(data.experimentalOn===true);
           if (data.decayScale !== undefined) setDecayScale(data.decayScale);
@@ -530,12 +531,12 @@ export default function JRAPredictionTool() {
       try {
         await window.storage.set(
           "jra-tool-state",
-          JSON.stringify({ runningTrend, raceEnvironment, raceName, raceDate,raceNumber,scheduledStart,track, surface, distance, going, raceClass, paceType, learningOn, learned, historyCount, learningHistory, horses, weights, agariBonus, oddsOn,experimentalOn, decayScale, oddsStrength })
+          JSON.stringify({ runningTrend, raceEnvironment, raceName, raceDate,raceNumber,scheduledStart,track, surface, distance, going, raceClass, paceType, learningOn, learned, historyCount, learningHistory, horses, weights, weightsMigrated20261210:weightsMigrated, agariBonus, oddsOn,experimentalOn, decayScale, oddsStrength })
         );
       } catch (e) { setStatus("設定の保存に失敗しました。全データ保存で退避してください"); }
     }, 400);
     return () => clearTimeout(t);
-  }, [loaded, runningTrend, raceEnvironment, raceName,raceDate,raceNumber,scheduledStart,track, surface, distance, going, raceClass, paceType, learningOn, learned, historyCount, learningHistory, horses, weights, agariBonus, oddsOn,experimentalOn, decayScale, oddsStrength]);
+  }, [loaded, runningTrend, raceEnvironment, raceName,raceDate,raceNumber,scheduledStart,track, surface, distance, going, raceClass, paceType, learningOn, learned, historyCount, learningHistory, horses, weights, weightsMigrated, agariBonus, oddsOn,experimentalOn, decayScale, oddsStrength]);
 
   useEffect(() => {
     if (!loaded || bulkSaving) return;
@@ -623,7 +624,7 @@ export default function JRAPredictionTool() {
       exportedAt: new Date().toISOString(),
       state: {
         runningTrend,raceEnvironment,raceName,raceDate,raceNumber,scheduledStart,track,surface,distance,going,raceClass,paceType,
-        learningOn, learned, historyCount, learningHistory, horses, weights,
+        learningOn, learned, historyCount, learningHistory, horses, weights, weightsMigrated20261210:weightsMigrated,
         agariBonus, oddsOn,experimentalOn, decayScale, oddsStrength
       },
       savedRaces,
@@ -671,7 +672,7 @@ export default function JRAPredictionTool() {
           if (st.historyCount !== undefined) setHistoryCount(st.historyCount);
           if (Array.isArray(st.learningHistory)) setLearningHistory(st.learningHistory);
           if (Array.isArray(st.horses)) setHorses(repairCommentAssignments(st.horses, st));
-          if (st.weights) setWeights(st.weights);
+          if (st.weights) setWeights(st.weightsMigrated20261210?st.weights:migrateWeights(st.weights));setWeightsMigrated(true);
           if (st.agariBonus !== undefined) setAgariBonus(st.agariBonus);
           if (st.oddsOn !== undefined) setOddsOn(st.oddsOn);setExperimentalOn(st.experimentalOn===true);
           if (st.decayScale !== undefined) setDecayScale(st.decayScale);
@@ -703,7 +704,7 @@ export default function JRAPredictionTool() {
     if(existing&&rosterKey(existing.horses)===rosterKey(r.horses))setActiveSavedRaceId(existing.id);
     setRaceDate(r.raceDate);setRaceNumber(r.raceNumber);setScheduledStart(r.scheduledStart);setRaceName(r.raceName);
     setTrack(r.track);setSurface(r.surface);setDistance(r.distance);setGoing(r.going);setRaceClass(r.raceClass);setPaceType(r.paceType);
-    setHorses(r.horses.map(h=>autoCompleteHorseFactors({...cleanHorse(h),id:crypto.randomUUID(),finish:"",mark:h.entryStatus==="取消"?"消":"",_sourceBundle:{acquiredAt:bundle.acquiredAt,sourceIds:bundle.sourceIds}},r)));
+    if(!weightsMigrated){setWeights((w:any)=>migrateWeights(w));setWeightsMigrated(true);}setHorses(applyMarketToHorses(r.horses.map(h=>autoCompleteHorseFactors({...cleanHorse(h),id:crypto.randomUUID(),finish:"",mark:h.entryStatus==="取消"?"消":"",_sourceBundle:{acquiredAt:bundle.acquiredAt,sourceIds:bundle.sourceIds}},r)),latestMarketEntry(marketHistory,r)));
     setSourceMessage(`${fallbackSourceLabel(r.horses)} ${r.track}${r.raceNumber}R・${r.horses.length}頭を開きました。予想を確認して「レースを保存」を押してください。`);
   };
   const importAutoSource = () => {
@@ -2346,7 +2347,7 @@ export default function JRAPredictionTool() {
       if (data.learned) setLearned(normalizeLearnedWeights(data.learned));
       if (data.historyCount !== undefined) setHistoryCount(data.historyCount);
           if (Array.isArray(data.learningHistory)) setLearningHistory(data.learningHistory);
-      if (data.weights) setWeights(data.weights);
+      if (data.weights) setWeights(data.weightsMigrated20261210?data.weights:migrateWeights(data.weights));setWeightsMigrated(true);
       if (data.agariBonus !== undefined) setAgariBonus(data.agariBonus);
       if (data.oddsOn !== undefined) setOddsOn(data.oddsOn);setExperimentalOn(data.experimentalOn===true);
       if (data.decayScale !== undefined) setDecayScale(data.decayScale);
@@ -2714,8 +2715,8 @@ export default function JRAPredictionTool() {
       if(!plan.pending.length){setSourceMessage(`新規保存 0件 ／ 保存済み ${plan.existing}件 ／ 発走済み・日時不明 ${plan.unavailable}件`);return;}
       const additions=plan.pending.map(bundle=>{
         const r=bundle.race;
-        const inputHorses=r.horses.map(h=>autoCompleteHorseFactors({...cleanHorse(h),id:crypto.randomUUID(),finish:'',mark:h.entryStatus==='取消'?'消':'',_sourceBundle:{acquiredAt:bundle.acquiredAt,sourceIds:bundle.sourceIds}},r));
-        const settings={...r,weights,agariBonus,oddsOn,oddsStrength,learningOn,learned,experimentalOn,decayScale};
+        const inputHorses=applyMarketToHorses(r.horses.map(h=>autoCompleteHorseFactors({...cleanHorse(h),id:crypto.randomUUID(),finish:'',mark:h.entryStatus==='取消'?'消':'',_sourceBundle:{acquiredAt:bundle.acquiredAt,sourceIds:bundle.sourceIds}},r)),latestMarketEntry(marketHistory,r));
+        const effectiveWeights=weightsMigrated?weights:migrateWeights(weights);if(!weightsMigrated){setWeights(effectiveWeights);setWeightsMigrated(true);}const settings={...r,weights:effectiveWeights,agariBonus,oddsOn,oddsStrength,learningOn,learned,experimentalOn,decayScale};
         const batchComputed=computeHorses({...settings,horses:inputHorses});
         const batchTrend=prepareRunningTrend(batchComputed,r,runningTrend,runningTrendOn);
         const batchRanked=rankHorses(batchTrend.horses,{...settings,runningTrendEnabled:batchTrend.applied});
@@ -2773,7 +2774,7 @@ export default function JRAPredictionTool() {
     if (race.oddsOn !== undefined) setOddsOn(race.oddsOn);setExperimentalOn(race.experimentalOn===true);
     if (race.decayScale !== undefined) setDecayScale(race.decayScale);
     if (race.oddsStrength !== undefined) setOddsStrength(race.oddsStrength);
-    setHorses((race.horses || []).map((h) => ({ ...sanitizeHorseRecord(h), finish: h.finish || "" })));
+    setHorses(applyMarketToHorses((race.horses || []).map((h) => ({ ...sanitizeHorseRecord(h), finish: h.finish || "" })),latestMarketEntry(marketHistory,race)));
     setActiveSavedRaceId(race.id);
     setResultEntryMode(forResult);
     setAppPage(forResult?"results":"prediction");
@@ -2897,10 +2898,10 @@ export default function JRAPredictionTool() {
 <div className="app-page-heading"><h1>予想データを入力</h1><p>ファイルの読み込み・レース選択・出走馬の編集</p></div>
 <div className="mx-3 mt-3 rounded-lg border border-emerald-700 p-3 text-xs">
         <div className="rounded border border-sky-500 p-3 mb-3">
-          <button disabled={!marketReady} onClick={importMarketFile} className="rounded bg-sky-700 px-3 py-2 font-bold">市場データを追記する</button>
+          <div className="text-sm font-black mb-1">オッズだけ読み込む</div><p className="text-xs mb-2">朝オッズだけの軽いJSONを読み込み、単勝オッズ・人気を予想計算へ反映します。先に予想ファイルを読み込んでから使ってください。保存済みの印自体は書き換えません。</p><button disabled={!marketReady} onClick={importMarketFile} className="rounded bg-sky-700 px-3 py-2 font-bold">オッズだけファイルを選ぶ</button>
           <p className="text-xs mt-2">履歴 {marketHistory.length}件 ／ 30分間隔の取得目安：{savedRaces.filter(r=>marketDue(r,marketHistory,marketClock)).map(r=>`${r.track}${r.raceNumber}R`).join('、')||'なし'}</p>
-          <FoldSection plain className="mt-2" title="市場データの詳細・履歴" sub="仕組みの説明と直近の取り込み履歴" defaultOpen={marketHistory.length>0}>
-            <p className="text-xs">予想を固定したまま、単勝オッズ・人気・取得時刻・欠損理由を別保存します。取得はJSONの読み込みで行います。バックグラウンドでの自動取得はしません。</p>
+          <FoldSection plain className="mt-2" title="オッズだけ読み込みの詳細・履歴" sub="仕組みの説明と直近の取り込み履歴" defaultOpen={marketHistory.length>0}>
+            <p className="text-xs">単勝オッズ・人気・取得時刻を別保存し、表示中のレース／取得データ／一括保存時の予想計算へ反映します。保存済みレースの印・スナップショットは書き換えません。バックグラウンドでの自動取得はしません。</p>
             {marketHistory.length===0 && <p className="text-xs mt-2">取り込み履歴はまだありません。</p>}
             {marketHistory.slice(-5).reverse().map((e,i)=><p key={i} className="text-xs mt-1">{e.raceDate} {e.track}{e.raceNumber}R：{marketReadiness(e)} ／ オッズ {e.snapshot.counts.withOdds}/{e.snapshot.counts.starters}頭 ／ {e.snapshot.capturedAt||'取得時刻不明'}{e.snapshot.issues.length?' ／ '+e.snapshot.issues.join('、'):''}{e.snapshot.missingReason?' ／ '+e.snapshot.missingReason:''}</p>)}
           </FoldSection>
@@ -3513,7 +3514,7 @@ export default function JRAPredictionTool() {
         {settingsOpen && <div className="border-t border-slate-100 pb-3">
       {/* 4軸ウェイト設定 */}
       <div className="bg-white mx-3 mt-3 rounded-lg shadow-sm border border-gray-200 p-3">
-        <div className="text-xs font-bold text-gray-500 mb-2">4軸ウェイト設定（合計 {wSum}）</div>
+        <div className="text-xs font-bold text-gray-500 mb-2">4軸ウェイト設定（合計 {wSum}）</div><div className="text-[11px] text-gray-500 mb-2">2026-12-10検証で初期値を全体最高0・5走平均40・距離0・コース20へ変更しました。旧初期値（35・20・36・20）のまま保存されていた設定は自動で移行します。</div>
         {[
           ["best", "全体最高"],
           ["avg5", "5走平均"],
