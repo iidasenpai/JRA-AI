@@ -1,6 +1,7 @@
 // @ts-nocheck
 import {selectionCount,SELECTION_METHOD} from "./selection";
 import {strictNumber as num,parseBodyDelta as bodyChangeNum,midPercentile} from "./integrity";
+import {detectDummyOdds,isSentinelOdds,validOdds,validPopularity} from "./marketSnapshot";
 const GRADE_TO_TRAINING_100 = { S: 92, A: 82, B: 70, C: 56, D: 40 };
 const STYLE_PACE_SCORE = {
   S: { "逃": 2.2, "先": 1.4, "差": -0.4, "追": -1.2 },
@@ -39,8 +40,16 @@ const capCoreIndex = (v) => (v !== null && v > INDEX_ABSOLUTE_CAP ? null : v);
 // 三連複圏内の全捕捉が37.4%→44.3%、◎10着以下が14.8%→11.8%に改善した。
 export function marketDataStatus(horses){
   const field = (Array.isArray(horses) ? horses : []).filter((h) => h && (String(h.umaban ?? "").trim() !== "" || String(h.name ?? "").trim() !== ""));
-  const ok = field.filter((h) => num(h.odds) !== null && num(h.ninki) !== null).length;
-  return { total: field.length, ok, available: field.length > 0 && ok >= Math.max(1, Math.floor(field.length / 2)) };
+  const dummyOdds = detectDummyOdds(field);
+  const usableOdds = (h) => !dummyOdds.isDummyRace && !isSentinelOdds(h.odds) && validOdds(h.odds) !== null && validOdds(h.odds) > 1;
+  const ok = field.filter((h) => usableOdds(h) && validPopularity(h.ninki) !== null).length;
+  const oddsOk = field.filter(usableOdds).length;
+  const popularityOk = field.filter((h) => validPopularity(h.ninki) !== null).length;
+  const threshold = Math.max(1, Math.floor(field.length / 2));
+  return { total: field.length, ok, oddsOk, popularityOk, dummyOdds,
+    available: field.length > 0 && ok >= threshold,
+    oddsAvailable: field.length > 0 && oddsOk >= threshold,
+    popularityAvailable: field.length > 0 && popularityOk >= threshold };
 }
 // 手動設定がOFFでも、市場データが半数以上そろっていれば市場補正を有効とする。
 // 保存済み414レースでは手動設定は全件OFFで、データのある203レースでも
@@ -48,7 +57,11 @@ export function marketDataStatus(horses){
 // 場合に人気で補正しない」ガードであり、検証済みデータがそろう場合は
 // 市場補正を止める理由にならないため、データ充足を優先する。
 export function effectiveOddsOn(horses, oddsOn){
-  return !!oddsOn || marketDataStatus(horses).available;
+  const status = marketDataStatus(horses);
+  // ダミーオッズのレースでも人気は実値だったため、人気だけ半数以上
+  // そろえば人気補正・相手選定の人気項は使う。オッズ加点と市場ブレンドは
+  // usableOdds が無い馬には一切掛からない。
+  return !!oddsOn || status.available || status.popularityAvailable;
 }
 const importedCommentScore = h => {
   const a=h.commentAssessment,n=num(a?.score);
@@ -78,6 +91,7 @@ const scoreCommentText = (raw = "") => {
 };
 
 export function computeHorses({horses,weights,agariBonus,surface,distance,oddsOn,oddsStrength,paceType,learningOn,learned,experimentalOn=false,materialAdj=null}){
+    const dummyOdds = detectDummyOdds(horses);
     // 先に全馬を数値化し、レース内の相対評価も使えるようにする
     const parsed = horses.map((h) => ({
       ...h,
@@ -92,7 +106,8 @@ export function computeHorses({horses,weights,agariBonus,surface,distance,oddsOn
       _r3: num(h.r3),
       _r2: num(h.r2),
       _r1: num(h.r1),
-      _odds: num(h.odds),
+      _odds: dummyOdds.isDummyRace || isSentinelOdds(h.odds) ? null : (validOdds(h.odds) !== null && validOdds(h.odds) > 1 ? validOdds(h.odds) : null),
+      _dummyOdds: dummyOdds.isDummyRace,
       _groundFit: num(h.groundFit),
       _classFit: num(h.classFit),
       _jockeyIndex: num(h.jockeyIndex),
@@ -258,7 +273,7 @@ export function computeHorses({horses,weights,agariBonus,surface,distance,oddsOn
       // 160R検証では、人気薄の高指数馬を◎に持ち上げすぎる傾向が確認された。
       // 人気順のコピーにならないよう最大±2点程度の「◎選定用」市場補正だけを加える。
       // 元の能力指数(_finalScore)は保持し、印決定だけに使う。
-      const popularity = num(h.ninki);
+      const popularity = validPopularity(h.ninki);
       // value学習値が低いほど「AIだけが高評価する穴」を信用しすぎない。
       // 現在の学習値0.65なら係数0.60、初期値1.00なら0.25程度。
       const marketCoef = learningOn ? clamp(1.35 - Number(learned.value ?? 1), 0.30, 0.72) : 0.35;
@@ -320,7 +335,7 @@ export function rankHorses(computed,{surface,oddsOn,experimentalOn=false,running
     // ◎専用スコア: 能力を土台に、今回条件適性・ペース・市場整合性を重視。
     // 調教/コメントはcomputed側で小さく反映済みなので、ここでは重複加点しない。
     const winScore=(h:any)=>{
-      const pop=num(h.ninki);
+      const pop=validPopularity(h.ninki);
       const ability=Number(h._finalScore ?? -999);
       const fit=(pct(h._detailDistanceFit,distVals)-0.5)*2.8 + (pct(h._detailCourseFit,courseVals)-0.5)*1.6 + (pct(h._detailGroundFit,groundVals)-0.5)*1.0;
       const recent=(pct(h._r1,r1Vals)-0.5)*1.2;
@@ -334,10 +349,10 @@ export function rankHorses(computed,{surface,oddsOn,experimentalOn=false,running
     let winSorted=[...withScore].sort((a,b)=>winScore(b)-winScore(a));
     if(effOddsOn && winSorted.length>=2){
       const leader=winSorted[0];
-      const leaderPop=num(leader.ninki);
+      const leaderPop=validPopularity(leader.ninki);
       const popularChallenger=winSorted
         .slice(1,4)
-        .filter((h:any)=>{ const p=num(h.ninki); return p!==null && p<=3; })
+        .filter((h:any)=>{ const p=validPopularity(h.ninki); return p!==null && p<=3; })
         .sort((a:any,b:any)=>winScore(b)-winScore(a))[0];
       if(leaderPop!==null && leaderPop>=4 && popularChallenger){
         const margin=winScore(leader)-winScore(popularChallenger);
@@ -355,7 +370,7 @@ export function rankHorses(computed,{surface,oddsOn,experimentalOn=false,running
     // 相手専用スコア: 「勝ち切る」より2・3着に残る再現性を優先。
     const supportScore=(h:any)=>{
       const modelRank=(rankMap.get(h.id)??99)+1;
-      const pop=num(h.ninki);
+      const pop=validPopularity(h.ninki);
       // 2026-12-10検証: 順位項は相手選定で逆効果の疑いがあり、新重みでは半減
       // (0.75→0.375)で全捕捉40.8→42.3%（前半・後半とも改善）だった。
       let sc=Math.max(0,11-modelRank)*0.375;
@@ -396,12 +411,12 @@ export function rankHorses(computed,{surface,oddsOn,experimentalOn=false,running
     const blendProb=new Map(), modelProb=new Map(), marketProb=new Map();
     let blendApplied=false, blendWinner=null, blendChanged=false;
     const scoredHorses=withScore.filter((h:any)=>h._finalScore!==null && h._finalScore!==undefined);
-    const withOdds=scoredHorses.filter((h:any)=>{ const o=num(h.odds); return o!==null && o>1; });
+    const withOdds=scoredHorses.filter((h:any)=>{ const o=num(h._odds); return o!==null && o>1; });
     if(scoredHorses.length>=2 && withOdds.length>=Math.floor(scoredHorses.length/2)){
       const mx=Math.max(...scoredHorses.map((h:any)=>h._finalScore));
       const exps=scoredHorses.map((h:any)=>Math.exp((h._finalScore-mx)/BLEND_T));
       const se=exps.reduce((a,b)=>a+b,0);
-      const inv=scoredHorses.map((h:any)=>{ const o=num(h.odds); return o!==null && o>1 ? 1/o : 0; });
+      const inv=scoredHorses.map((h:any)=>{ const o=num(h._odds); return o!==null && o>1 ? 1/o : 0; });
       const si=inv.reduce((a,b)=>a+b,0);
       scoredHorses.forEach((h:any,i:number)=>{
         const mp=se?exps[i]/se:0, kp=si?inv[i]/si:0;

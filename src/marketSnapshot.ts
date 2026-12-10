@@ -33,6 +33,69 @@ export function validPopularity(v: any): number | null {
   return n >= 1 && n <= 20 ? n : null;
 }
 
+export function validGomaProb(v: any): number | null {
+  if (v === null || v === undefined || v === '') return null;
+  const n = typeof v === 'number' ? v : Number(String(v).trim());
+  return Number.isFinite(n) && n > 0 && n <= 1 ? n : null;
+}
+
+export interface DummyOddsDetection {
+  isDummyRace: boolean;
+  sentinelCount: number;
+  highSentinelCount: number;
+  lowSentinelCount: number;
+  reason: string | null;
+}
+
+// 2026-10-24・25の38レースで確認したダミー型は、999.9が多数並び、
+// 残りのオッズも同じ値の大量重複を伴う合成値で、人気だけが実値だった。
+// 実オッズの誤検出を避けるため、999.9が1頭だけの場合はその値だけを
+// センチネルとして欠損扱いにし、レース全体のオッズは捨てない。
+// レース全体をダミーと判定するのは次のいずれか:
+//   1) 1.0以下のオッズがある（単勝オッズとして成立しないプレースホルダ）
+//   2) 999以上のオッズが2頭以上ある
+//   3) 999以上のオッズが1頭で、別の同じオッズが3頭以上重複する
+// 390レース＋朝オッズ61レース＋日付なし288レースでは、この規則で
+// ダミー38レースだけが該当し、実オッズ側の該当は0だった。
+export function detectDummyOdds(rows: any[]): DummyOddsDetection {
+  const starters = (rows || []).filter(r => !isNonStarter(r?.raceStatus));
+  const values = starters.map(r => validOdds(r?.odds)).filter((v): v is number => v !== null);
+  const highSentinelCount = values.filter(v => v >= 999).length;
+  const lowSentinelCount = values.filter(v => v <= 1).length;
+  const sentinelCount = highSentinelCount + lowSentinelCount;
+  const otherCounts = new Map<number, number>();
+  for (const v of values) {
+    if (v >= 999 || v <= 1) continue;
+    otherCounts.set(v, (otherCounts.get(v) || 0) + 1);
+  }
+  const maxDuplicate = otherCounts.size ? Math.max(...otherCounts.values()) : 0;
+  const isDummyRace = lowSentinelCount > 0 || highSentinelCount >= 2 || (highSentinelCount === 1 && maxDuplicate >= 3);
+  return {
+    isDummyRace,
+    sentinelCount,
+    highSentinelCount,
+    lowSentinelCount,
+    reason: isDummyRace
+      ? `ダミーオッズ検出（999.9等のセンチネル${sentinelCount}頭）。オッズは欠損扱いにし、人気のみ使用します`
+      : sentinelCount
+        ? `センチネルオッズ${sentinelCount}頭を欠損扱いにしました`
+        : null,
+  };
+}
+
+export function isSentinelOdds(v: any): boolean {
+  const n = validOdds(v);
+  return n !== null && (n >= 999 || n <= 1);
+}
+
+// 計算に使えるオッズ。ダミーレースでは全オッズ、通常レースでも
+// センチネル値そのものは欠損として扱う。人気は別に保持・使用する。
+export function usableOdds(rows: any[], row: any): number | null {
+  if (detectDummyOdds(rows).isDummyRace || isSentinelOdds(row?.odds)) return null;
+  const n = validOdds(row?.odds);
+  return n !== null && n > 1 ? n : null;
+}
+
 export function isoOrNull(v: any): string | null {
   if (typeof v !== 'string' || !v.trim()) return null;
   if (!/T.*(?:Z|[+-]\d{2}:\d{2})$/.test(v)) return null;
@@ -40,13 +103,15 @@ export function isoOrNull(v: any): string | null {
   return Number.isFinite(t) ? new Date(t).toISOString() : null;
 }
 
-export type MarketRowStatus = 'ok' | 'missing' | 'invalid' | 'scratched';
+export type MarketRowStatus = 'ok' | 'missing' | 'invalid' | 'dummy' | 'scratched';
 
 export interface MarketRow {
   umaban: string;
   name: string;
   odds: string;
   ninki: string;
+  // ごま推定勝率（任意・シャドー記録専用）。本番印の計算には使わない。
+  gomaProb?: string | null;
   raceStatus: string;
   captureStatus: MarketRowStatus;
   missingReason: string | null;
@@ -62,7 +127,9 @@ export interface MarketSnapshot {
   siteUpdatedAt: string | null;
   siteUpdatedAtBasis: 'declared' | 'unknown';
   rows: MarketRow[];
-  counts: { total: number; starters: number; scratched: number; withOdds: number; withPopularity: number; missing: number; invalid: number };
+  counts: { total: number; starters: number; scratched: number; withOdds: number; withPopularity: number; withGomaProb: number; missing: number; invalid: number; dummy: number };
+  dummyOdds?: DummyOddsDetection;
+  goma?: { generatedAt: string | null; version: string | null; complete: boolean; sum: number | null };
   issues: string[];
   missingReason: string | null;
   attempts?: any[];
@@ -76,38 +143,56 @@ export interface BuildMarketInput {
   sourceName?: any;
   sourceUrl?: any;
   missingReason?: any;
+  gomaGeneratedAt?: any;
+  gomaVersion?: any;
 }
 
 // 出走馬全頭分の取得状況を作る。値が無い/不正でも例外にしない(理由を残して続行)。
 export function buildMarketSnapshot(input: BuildMarketInput): MarketSnapshot {
   const reason = typeof input.missingReason === 'string' && input.missingReason.trim() ? input.missingReason.trim().slice(0, 200) : null;
+  const dummyOdds = detectDummyOdds(input.rows || []);
   const rows: MarketRow[] = (input.rows || []).map((r: any) => {
     const odds = marketText(r?.odds), ninki = marketText(r?.ninki), raceStatus = marketText(r?.raceStatus);
+    const goma = validGomaProb(r?.gomaProb);
     const display = typeof r?.oddsDisplay === 'string' && r.oddsDisplay.trim() ? r.oddsDisplay.trim().slice(0, 50) : null;
     const rowReason = typeof r?.oddsMissingReason === 'string' && r.oddsMissingReason.trim() ? r.oddsMissingReason.trim().slice(0, 200) : null;
     let captureStatus: MarketRowStatus;
     if (isNonStarter(raceStatus)) captureStatus = 'scratched';
     else if (odds.trim() === '') captureStatus = 'missing';
     else if (validOdds(odds) === null) captureStatus = 'invalid';
+    else if (dummyOdds.isDummyRace || isSentinelOdds(odds)) captureStatus = 'dummy';
     else captureStatus = 'ok';
     return {
-      umaban: marketText(r?.umaban), name: marketText(r?.name), odds, ninki, raceStatus, captureStatus, oddsDisplay: display,
-      missingReason: captureStatus === 'ok' || captureStatus === 'scratched' ? null : rowReason || reason || MARKET_REASON_UNSTATED
+      umaban: marketText(r?.umaban), name: marketText(r?.name), odds, ninki,
+      gomaProb: goma === null ? null : String(goma),
+      raceStatus, captureStatus, oddsDisplay: display,
+      missingReason: captureStatus === 'ok' || captureStatus === 'scratched' ? null
+        : captureStatus === 'dummy' ? (dummyOdds.reason || 'ダミーオッズのため欠損扱い')
+        : rowReason || reason || MARKET_REASON_UNSTATED
     };
   });
   const starters = rows.filter(r => r.captureStatus !== 'scratched');
   const withOdds = starters.filter(r => r.captureStatus === 'ok').length;
-  const withPopularity = starters.filter(r => r.captureStatus === 'ok' && validPopularity(r.ninki) !== null).length;
+  // 人気はダミーオッズのレースでも実値だったため、オッズの状態とは独立に数える。
+  const withPopularity = starters.filter(r => validPopularity(r.ninki) !== null).length;
+  const gomaValues = starters.map(r => validGomaProb(r.gomaProb));
+  const withGomaProb = gomaValues.filter(v => v !== null).length;
+  const gomaSum = withGomaProb ? gomaValues.reduce((sum, v) => sum + (v || 0), 0) : null;
+  const gomaComplete = starters.length > 0 && withGomaProb === starters.length && gomaSum !== null && Math.abs(gomaSum - 1) <= 0.02;
   const missing = starters.filter(r => r.captureStatus === 'missing').length;
   const invalid = starters.filter(r => r.captureStatus === 'invalid').length;
-  const counts = { total: rows.length, starters: starters.length, scratched: rows.length - starters.length, withOdds, withPopularity, missing, invalid };
+  const dummy = starters.filter(r => r.captureStatus === 'dummy').length;
+  const counts = { total: rows.length, starters: starters.length, scratched: rows.length - starters.length, withOdds, withPopularity, withGomaProb, missing, invalid, dummy };
   const issues: string[] = [];
   if (starters.length === 0) issues.push('出走馬がありません');
+  if (dummyOdds.reason) issues.push(dummyOdds.reason);
   if (missing) issues.push(`オッズ未取得 ${missing}/${starters.length}頭`);
   if (invalid) issues.push(`オッズ不正 ${invalid}/${starters.length}頭`);
-  if (withOdds > withPopularity) issues.push(`人気未取得または不正 ${withOdds - withPopularity}/${withOdds}頭`);
+  if (withPopularity < starters.length) issues.push(`人気未取得または不正 ${starters.length - withPopularity}/${starters.length}頭`);
+  if (withGomaProb > 0 && !gomaComplete) issues.push(`ごま推定勝率が不完全です（${withGomaProb}/${starters.length}頭、合計${gomaSum === null ? '不明' : gomaSum.toFixed(3)}）`);
   // 同じ表示オッズの順位差は警告しない。大小関係が逆転した組だけを数える。
-  const ranked=starters.filter(r=>validOdds(r.odds)!==null&&validPopularity(r.ninki)!==null);
+  // ダミー・センチネルは計算対象から外す。
+  const ranked=starters.filter(r=>r.captureStatus==='ok'&&validOdds(r.odds)!==null&&validPopularity(r.ninki)!==null);
   let inversions=0;
   for(let i=0;i<ranked.length;i++)for(let j=i+1;j<ranked.length;j++){
     const a=ranked[i],b=ranked[j];
@@ -117,9 +202,11 @@ export function buildMarketSnapshot(input: BuildMarketInput): MarketSnapshot {
   if(inversions||new Set(popularity).size!==popularity.length)issues.push(`人気とオッズの整合性を要確認（逆転${inversions}組${new Set(popularity).size!==popularity.length?'・人気重複あり':''}）`);
   const status: MarketSnapshot['status'] = withOdds === 0 ? 'missing' : withOdds === starters.length && withPopularity === starters.length ? 'complete' : 'partial';
   const declared = isoOrNull(input.capturedAt), page = isoOrNull(input.pageCapturedAt);
-  // オッズが1頭も無いとき、取得時刻はオッズ取得の証拠にならないので持たせない。
-  const capturedAt = withOdds === 0 ? null : declared || (input.capturedAt === undefined ? page : null);
+  // オッズ・人気・ごま推定のいずれも無いときだけ、取得時刻を持たせない。
+  // ダミーオッズでも人気・ごま推定の取得証拠として時刻は保持する。
+  const capturedAt = withOdds === 0 && withPopularity === 0 && withGomaProb === 0 ? null : declared || (input.capturedAt === undefined ? page : null);
   const siteUpdatedAt = isoOrNull(input.siteUpdatedAt);
+  const gomaGeneratedAt = isoOrNull(input.gomaGeneratedAt);
   return {
     version: MARKET_SNAPSHOT_VERSION,
     status,
@@ -128,7 +215,8 @@ export function buildMarketSnapshot(input: BuildMarketInput): MarketSnapshot {
     capturedAtBasis: capturedAt === null ? 'unknown' : declared ? 'declared' : 'page',
     siteUpdatedAt,
     siteUpdatedAtBasis: siteUpdatedAt === null ? 'unknown' : 'declared',
-    rows, counts,
+    rows, counts, dummyOdds,
+    goma: { generatedAt: gomaGeneratedAt, version: typeof input.gomaVersion === 'string' && input.gomaVersion.trim() ? input.gomaVersion.trim().slice(0, 100) : null, complete: gomaComplete, sum: gomaSum },
     issues: issues.slice(0, MARKET_ISSUE_LIMIT),
     missingReason: reason
   };
@@ -199,18 +287,31 @@ export function mergeMarketSnapshots(existing: MarketSnapshot | null | undefined
   return { snapshot: note(incoming, 'adopted', '同等以上の内容で新しい取得'), adopted: 'incoming', reason: '同等以上の内容で新しい取得' };
 }
 
-// 取り込み時に、既存の下書き馬データの市場項目(odds/ninki)を保持する。馬番+馬名が一致する馬だけ。
+// 取り込み時に、既存の下書き馬データの市場項目(odds/ninki/gomaProb)を保持する。
+// 馬番+馬名が一致する馬だけ。ダミー・センチネル・不正オッズは欠損として運ぶ。
 export function keepExistingMarketOnHorses(incomingHorses: any[], existingHorses: any[]): any[] {
   const key = (h: any) => `${h?.umaban}|${String(h?.name ?? '').normalize('NFKC').replace(/[\s・･]/g, '')}`;
   const old = new Map((existingHorses || []).map(h => [key(h), h]));
+  const dummy = detectDummyOdds(existingHorses || []).isDummyRace;
   return incomingHorses.map(h => {
     const o = old.get(key(h));
-    return o ? { ...h, odds: marketText(o.odds), ninki: marketText(o.ninki) } : h;
+    if (!o) return h;
+    const odds = dummy || isSentinelOdds(o.odds) ? '' : marketText(o.odds);
+    const goma = validGomaProb(o.gomaProb);
+    return { ...h, odds, ninki: validPopularity(o.ninki) === null ? '' : marketText(o.ninki), gomaProb: goma === null ? '' : String(goma) };
   });
 }
 
 const marketIdentity = (rows:any[]) => JSON.stringify(rows.map(h=>[String(h.umaban),String(h.name).normalize('NFKC').replace(/[\s・･]/g,'')]).sort((a,b)=>Number(a[0])-Number(b[0])));
-const marketValues = (rows:any[]) => JSON.stringify(rows.map(h=>[String(h.umaban),String(h.name),marketText(h.odds),marketText(h.ninki),marketText(h.raceStatus)]).sort((a,b)=>Number(a[0])-Number(b[0])));
+const marketValues = (rows:any[]) => {
+  const dummy = detectDummyOdds(rows || []).isDummyRace;
+  return JSON.stringify((rows || []).map(h => {
+    const odds = dummy || isSentinelOdds(h.odds) || validOdds(h.odds) === null ? '' : marketText(h.odds);
+    const ninki = validPopularity(h.ninki) === null ? '' : marketText(h.ninki);
+    const goma = validGomaProb(h.gomaProb);
+    return [String(h.umaban), String(h.name), odds, ninki, goma === null ? '' : String(goma), marketText(h.raceStatus)];
+  }).sort((a,b)=>Number(a[0])-Number(b[0])));
+};
 
 // 馬データの inputSources に入れる市場の取得情報(kind='market')。
 export function marketSourceEntry(snapshot: MarketSnapshot | null | undefined): any | null {
@@ -218,7 +319,7 @@ export function marketSourceEntry(snapshot: MarketSnapshot | null | undefined): 
   // 行ごとの欠損理由(入力JSONの oddsMissingReason)。馬データには載らないので、取得の記録に持たせて固定まで運ぶ。
   // ページ全体の理由と同じものは snapshot.missingReason から復元できるので重ねて持たない。
   const rowReasons: Record<string, string> = Object.fromEntries((snapshot.rows || [])
-    .filter(r => (r.captureStatus === 'missing' || r.captureStatus === 'invalid') && r.missingReason && r.missingReason !== MARKET_REASON_UNSTATED && r.missingReason !== snapshot.missingReason)
+    .filter(r => (r.captureStatus === 'missing' || r.captureStatus === 'invalid' || r.captureStatus === 'dummy') && r.missingReason && r.missingReason !== MARKET_REASON_UNSTATED && r.missingReason !== snapshot.missingReason)
     .map(r => [String(r.umaban), r.missingReason as string]));
   // 元の表示文字列(oddsDisplay)。数値化した値・欠損理由・取得時刻とは別に残し、後から「本当に0.0表示だったか」を確認できるようにする。
   const rowDisplays: Record<string, string> = Object.fromEntries((snapshot.rows || [])
@@ -228,6 +329,7 @@ export function marketSourceEntry(snapshot: MarketSnapshot | null | undefined): 
     valuesSignature: marketValues(snapshot.rows),
     kind: 'market', url: snapshot.source.url, source: snapshot.source.name, capturedAt: snapshot.capturedAt, capturedAtBasis: snapshot.capturedAtBasis,
     siteUpdatedAt: snapshot.siteUpdatedAt, status: snapshot.status, missingReason: snapshot.missingReason,
+    dummyOdds: snapshot.dummyOdds || null, goma: snapshot.goma || null,
     ...(Object.keys(rowReasons).length ? { rowReasons } : {}),
     ...(Object.keys(rowDisplays).length ? { rowDisplays } : {}),
     ...(snapshot.attempts ? { attempts: snapshot.attempts } : {})
@@ -252,7 +354,9 @@ export function snapshotFromHorses(horses: any[], sourceName?: string | null): M
     siteUpdatedAt: matches ? market.siteUpdatedAt : null,
     sourceName: market?.source ?? sourceName ?? null,
     sourceUrl: market?.url ?? null,
-    missingReason: matches ? market?.missingReason : null
+    missingReason: matches ? market?.missingReason : null,
+    gomaGeneratedAt: matches ? market?.goma?.generatedAt : null,
+    gomaVersion: matches ? market?.goma?.version : null
   });
   return market?.attempts ? { ...snap, attempts: market.attempts } : snap;
 }

@@ -1,4 +1,4 @@
-import {buildMarketSnapshot,isoOrNull,marketSourceEntry} from './marketSnapshot';
+import {buildMarketSnapshot,isoOrNull,marketSourceEntry,validGomaProb,validPopularity} from './marketSnapshot';
 import type {MarketSnapshot} from './marketSnapshot';
 const key=(r:any)=>`${r.raceDate}|${r.track}|${Number(r.raceNumber)}`;
 const roster=(rows:any[])=>JSON.stringify(rows.map(h=>[String(h.umaban),String(h.name).normalize('NFKC').replace(/[\s・･]/g,'')]).sort((a,b)=>Number(a[0])-Number(b[0])));
@@ -9,6 +9,7 @@ export function marketReadiness(e:MarketEntry){
  if(!Number.isFinite(t))return '取得時刻不明';
  if(t>=start)return '発走後取得';
  if(received>=start)return '発走後取り込み（事前受領未確認）';
+ if(e.snapshot.dummyOdds?.isDummyRace)return 'ダミーオッズ（人気のみ使用）';
  if(e.snapshot.status!=='complete')return '全頭未取得';
  if(e.snapshot.issues.some(x=>x.startsWith('人気とオッズ')))return '人気とオッズの整合性を要確認';
  if(start-t>30*60000)return '30分前より古い';
@@ -23,7 +24,19 @@ function entry(r:any,receivedAt:string,now:number):MarketEntry{
  if(r.capturedAt&&Date.parse(r.capturedAt)>Date.parse(receivedAt))throw Error('取得日時がアプリ受領日時より未来です');
  if(r.siteUpdatedAt&&r.capturedAt&&Date.parse(r.siteUpdatedAt)>Date.parse(r.capturedAt))throw Error('サイト更新日時が取得日時より未来です');
  if(r.sourceUrl){const u=new URL(r.sourceUrl);if(u.protocol!=='https:'||u.username||u.password)throw Error('市場取得元はHTTPSで指定してください');}
- return {raceDate:r.raceDate,track:r.track,raceNumber:String(r.raceNumber),scheduledStart:start,receivedAt,snapshot:buildMarketSnapshot({rows:r.rows,capturedAt:r.capturedAt??null,siteUpdatedAt:r.siteUpdatedAt,sourceName:r.sourceName,sourceUrl:r.sourceUrl,missingReason:r.missingReason})};
+ const gomaRows=r.rows.filter((h:any)=>h.gomaProb!==undefined&&h.gomaProb!==null&&h.gomaProb!=='');
+ if(gomaRows.length){
+  if(gomaRows.length!==r.rows.length)throw Error('ごま推定勝率は全頭分を指定してください');
+  const probs=r.rows.map((h:any)=>validGomaProb(h.gomaProb));
+  if(probs.some((v:any)=>v===null))throw Error('ごま推定勝率は0より大きく1以下で指定してください');
+  const sum=probs.reduce((a:number,b:number)=>a+b,0);
+  if(Math.abs(sum-1)>0.02)throw Error(`ごま推定勝率の合計が1.0前後ではありません（${sum.toFixed(3)}）`);
+  if(!isoOrNull(r.gomaGeneratedAt))throw Error('ごま推定勝率には生成時刻（gomaGeneratedAt）が必要です');
+  if(Date.parse(r.gomaGeneratedAt)>now||Date.parse(r.gomaGeneratedAt)>Date.parse(receivedAt))throw Error('ごま推定勝率の生成時刻が未来です');
+  if(Date.parse(r.gomaGeneratedAt)>=Date.parse(start))throw Error('ごま推定勝率の生成時刻が発走後です');
+  if(r.gomaVersion!==undefined&&(typeof r.gomaVersion!=='string'||r.gomaVersion.length>100))throw Error('ごま推定勝率の版数が不正です');
+ }
+ return {raceDate:r.raceDate,track:r.track,raceNumber:String(r.raceNumber),scheduledStart:start,receivedAt,snapshot:buildMarketSnapshot({rows:r.rows,capturedAt:r.capturedAt??null,siteUpdatedAt:r.siteUpdatedAt,sourceName:r.sourceName,sourceUrl:r.sourceUrl,missingReason:r.missingReason,gomaGeneratedAt:r.gomaGeneratedAt,gomaVersion:r.gomaVersion})};
 }
 // 独立した追記履歴。保存済み予想・lock自体は書き換えない。
 // 照合先は保存済みレースに加え、読み込み済みの取得データ（未保存）も許可する。
@@ -66,7 +79,14 @@ export function applyMarketToHorses(horses:any[],entry:MarketEntry|null):any[]{
  const source=marketSourceEntry(entry.snapshot);
  return horses.map(h=>{const r=byUmaban.get(String(h.umaban));if(!r)return h;
    const inputSources=[...(h.inputSources||[]).filter((x:any)=>x?.kind!=='market'),...(source?[source]:[])];
-   return {...h,odds:r.odds,ninki:r.ninki,inputSources,_marketCapturedAt:entry.snapshot.capturedAt,_marketReceivedAt:entry.receivedAt};
+   const goma=entry.snapshot.goma?.complete?validGomaProb(r.gomaProb):null;
+   return {...h,
+     odds:r.captureStatus==='ok'?r.odds:'',
+     ninki:validPopularity(r.ninki)===null?'':r.ninki,
+     gomaProb:goma===null?'':String(goma),
+     inputSources,_marketCapturedAt:entry.snapshot.capturedAt,_marketReceivedAt:entry.receivedAt,
+     _marketDummyOdds:!!entry.snapshot.dummyOdds?.isDummyRace,
+     _gomaGeneratedAt:entry.snapshot.goma?.generatedAt||null,_gomaVersion:entry.snapshot.goma?.version||null};
  });
 }
 export type MarketImportReport={index:number;label:string;status:'added'|'duplicate'|'rejected';reason:string};
@@ -80,7 +100,9 @@ export function importMarketCollection(history:MarketEntry[],data:any,savedRaces
    const saved=savedRaces.filter(x=>key(x)===key(r));
    if(saved.length===1&&(!Array.isArray(saved[0].horses)||saved[0].horses.some(h=>!h?.name?.trim())))throw Error('保存側の馬名が不足しています。元資料で保存レースを確認してください');
    const appended=appendMarketCollection(next,{...data,races:[r]},savedRaces,now,referenceRaces);
-   report.push({index,label,status:appended.length===next.length?'duplicate':'added',reason:appended.length===next.length?'同一取得を保存済み':'追記しました'});next=appended;
+   const entryForReport=appended[appended.length-1];
+   const notes=(entryForReport?.snapshot.issues||[]).filter((x:string)=>x.includes('ダミー')||x.includes('センチネル')||x.includes('ごま推定'));
+   report.push({index,label,status:appended.length===next.length?'duplicate':'added',reason:(appended.length===next.length?'同一取得を保存済み':'追記しました')+(notes.length?`（${notes.join('、')}）`:'')});next=appended;
   }catch(e){report.push({index,label,status:'rejected',reason:e instanceof Error?e.message:'レースの形式が不正です'});}
  }
  return {history:next,report};
@@ -90,7 +112,7 @@ export function restoreMarketHistory(input:any,now=Date.now()):MarketEntry[]{
  return input.map(e=>{
   const receipt=isoOrNull(e?.receivedAt);if(!receipt||Date.parse(receipt)>now)throw Error('市場履歴の受領日時が不正です');
   const s=e.snapshot;if(!s||!Array.isArray(s.rows))throw Error('市場履歴の内容が不正です');
-  return entry({...e,rows:s.rows.map(h=>({...h,oddsMissingReason:h.missingReason})),capturedAt:s.capturedAt,siteUpdatedAt:s.siteUpdatedAt,sourceName:s.source?.name,sourceUrl:s.source?.url,missingReason:s.missingReason},receipt,now);
+  return entry({...e,rows:s.rows.map(h=>({...h,oddsMissingReason:h.missingReason})),capturedAt:s.capturedAt,siteUpdatedAt:s.siteUpdatedAt,sourceName:s.source?.name,sourceUrl:s.source?.url,missingReason:s.missingReason,gomaGeneratedAt:s.goma?.generatedAt,gomaVersion:s.goma?.version},receipt,now);
  });
 }
 // 30分間隔の取得目安。アプリを開いている間の表示用で、自動取得ではない。

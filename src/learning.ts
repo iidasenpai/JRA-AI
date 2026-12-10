@@ -1,5 +1,6 @@
 // @ts-nocheck
 import {strictNumber as num,parseBodyDelta as bodyChangeNum} from "./integrity";
+import {validPopularity} from "./marketSnapshot";
 const clamp=(v,lo,hi)=>Math.max(lo,Math.min(hi,v));
 export const GRADE_TO_TRAINING_100 = { S: 92, A: 82, B: 70, C: 56, D: 40 };
 export const DEFAULT_LEARNED = { training: 1, comment: 1, value: 1, pace: 1, ground: 1, classFit: 1, jockey: 1, gate: 1, body: 1, pedigree: 1, condition: 1 };
@@ -43,7 +44,7 @@ const scoreCommentText = (raw = "") => {
   const factorGetters = (pace: string = "M") => ({
     training: (h:any) => num(h.trainingScore)===null && !GRADE_TO_TRAINING_100[h.training]?null:(num(h.trainingScore) ?? GRADE_TO_TRAINING_100[h.training]) - 65,
     comment: (h:any) => h.comment?importedCommentScore(h) - 55:null,
-    value: (h:any) => { if(!h._oddsOn)return 0;const p=num(h.ninki); const rank=num(h._rank); return p===null||rank===null ? 0 : p-rank; },
+    value: (h:any) => { if(!h._oddsOn)return 0;const p=validPopularity(h.ninki); const rank=num(h._rank); return p===null||rank===null ? 0 : p-rank; },
     pace: (h:any) => STYLE_PACE_SCORE[pace]?.[h.runningStyle] ?? 0,
     ground: (h:any) => h._imputed?.groundFit || num(h.groundFit)===null ? null : num(h.groundFit) - 50,
     classFit: (h:any) => h._imputed?.classFit || num(h.classFit)===null ? null : num(h.classFit) - 50,

@@ -14,6 +14,7 @@ import { validateResultCollection, planResultImport } from "./resultIngestion";
 import { learnFromRace } from "./learning";
 import { computeHorses,rankHorses,marketDataStatus,DEFAULT_WEIGHTS,migrateWeights } from "./prediction";
 import { buildMaterialIndex, materialAdjustments } from "./materialStats";
+import { buildShadowRecord, aggregateShadowStats } from "./shadow";
 import { MODEL_VERSION, strictNumber, parseBodyDelta, cleanHorse, migrateRaces, predictionHorses, predictionOrder, predictionFavorite, actualHorses, resultNumbers, reviewOf, eligibleRace, replayLearning, freezePrediction, eventKey, evaluateRecords, midPercentile, confidenceAssessment } from "./integrity";
 
 // ---- JRA公式に合わせた8枠カラー / 枠割り ----
@@ -1850,6 +1851,8 @@ export default function JRAPredictionTool() {
     h.ninki = Number.isInteger(pop) && pop >= 1 && pop <= 20 ? String(pop) : "";
     const odds = Number(String(h.odds ?? "").trim());
     h.odds = Number.isFinite(odds) && odds > 0 && odds < 10000 ? String(odds) : "";
+    const gomaProb = Number(String(h.gomaProb ?? "").trim());
+    h.gomaProb = Number.isFinite(gomaProb) && gomaProb > 0 && gomaProb <= 1 ? String(gomaProb) : "";
     h.jockey = cleanJockeyName(h.jockey, h.name) || "";
     // 採点後に入力だけ消すと固定予想を再現できなくなる。数値は負数・突出値も保持する。
     for (const key of ["dist", "course"]) {
@@ -2373,7 +2376,7 @@ export default function JRAPredictionTool() {
   // 市場データの充足状況。手動設定がOFFでも半数以上そろっていれば市場補正は
   // 計算側(prediction.ts)で自動有効になるため、表示も実効状態に合わせる。
   const marketStatus = useMemo(()=>marketDataStatus(horses),[horses]);
-  const effOddsOn = oddsOn || marketStatus.available;
+  const effOddsOn = oddsOn || marketStatus.available || marketStatus.popularityAvailable;
 
   // 材料集計(馬の過去成績・斤量相対・枠・騎手)。保存済み結果から対象日より
   // 前だけを集計する。インデックスは保存データ変更時に一度だけ作り直し、
@@ -2679,6 +2682,8 @@ export default function JRAPredictionTool() {
     return {races,topRaces,win,place,top3Capture};
   },[savedRaces]);
 
+  const shadowStats = useMemo(()=>aggregateShadowStats(savedRaces),[savedRaces]);
+
   const buildRaceSnapshot = (context, id: string = crypto.randomUUID(), previous: any = {}): any => {
     const {raceName,raceDate,raceNumber,scheduledStart,track,surface,distance,going,raceClass,paceType,learningOn,learned,weights,agariBonus,oddsOn,experimentalOn,decayScale,oddsStrength,confidence,dataQuality,flowPrediction,ranked}=context;
     const reference=buildContextReference(savedRaces,{raceDate,raceNumber,scheduledStart,track,surface,distance,going,paceType,environment:context.environment},ranked,horseArchive);
@@ -2705,6 +2710,8 @@ export default function JRAPredictionTool() {
     dataQualitySnapshot: dataQuality,
     flowSnapshot: flowPrediction ? { pace: flowPrediction.pace, autoPace: flowPrediction.autoPace, narrative: flowPrediction.narrative, stages: flowPrediction.mainStages.map((s:any)=>({label:s.label,confidence:s.confidence,horses:s.horses.map((h:any)=>({umaban:h.umaban,name:h.name}))})) } : null,
     horses: ranked.map((h) => ({ ...sanitizeHorseRecord(h,{track,surface,distance,raceClass}), mark: h.mark==="消"?"消":h._autoMark || "", predictedScore: h._winScore ?? h._selectionScore ?? h._finalScore })),
+    // シャドー記録は本番印に影響しない。発走前・全頭実オッズのレースだけ記録する。
+    shadowRecord: buildShadowRecord(ranked,{recordedAt:new Date().toISOString(),scheduledStart}),
     status: previous.status || "pending",
     savedAt: previous.savedAt || new Date().toISOString(),
     updatedAt: new Date().toISOString(),
@@ -3394,6 +3401,19 @@ export default function JRAPredictionTool() {
 {appPage==="results" && <main id="page-results" role="tabpanel" aria-labelledby="tab-results" className="app-page" tabIndex={-1}>
 <div className="app-page-heading"><h1>成績・結果</h1><p>保存した予想の振り返りと、結果の登録</p></div>
 <div className="app-result-overview mx-3 mt-3"><h2>事前に保存した予想の成績</h2><div className="app-stat-grid"><div><span>対象</span><strong>{integrityStats.prospective.topN}<small> R</small></strong></div><div><span>◎勝利</span><strong>{integrityStats.prospective.wins}<small> R</small></strong></div><div><span>◎勝率</span><strong>{integrityStats.prospective.topN?Math.round(integrityStats.prospective.wins/integrityStats.prospective.topN*100):0}<small> %</small></strong></div></div><p>旧記録・隔離された記録はこの集計に含めません。</p></div>
+<div className="mx-3 mt-3 rounded-xl border border-teal-200 bg-white p-3 shadow-sm">
+<h2 className="font-black text-teal-900">シャドー記録（本番印は不変）</h2>
+<p className="mt-1 text-[11px] leading-relaxed text-gray-600">将来の採用判定用に裏で記録している候補です。本番◎は、各候補が記録された同じレース集合で比較しています。200レース程度蓄積してから採用を判定します。</p>
+<div className="mt-3 space-y-2">{shadowStats.map((row:any)=>{
+  const pct=(n:number,d:number)=>d?`${(n/d*100).toFixed(1)}%`:"-";
+  const roi=(st:any)=>st.payoutRaces?`${(st.winReturn/(st.payoutRaces*100)*100).toFixed(1)}%`:"-";
+  const line=(label:string,st:any)=><div className="flex flex-wrap gap-x-3 gap-y-1"><span className="font-black">{label}</span><span>◎1着 {pct(st.wins,st.completed)}</span><span>3着内 {pct(st.places,st.completed)}</span><span>単勝回収 {roi(st)}</span>{row.hasMarks&&<span>全捕捉 {pct(st.captures,st.completed)}</span>}</div>;
+  return <div key={row.key} className="rounded-lg bg-teal-50 p-2 text-xs text-teal-950">
+    <div className="flex flex-wrap justify-between gap-2"><span className="font-black">{row.label}</span><span>記録{row.candidate.recorded}R／結果{row.candidate.completed}R</span></div>
+    <div className="mt-1 space-y-1">{line("候補",row.candidate)}{line("本番",row.production)}</div>
+  </div>;
+})}</div>
+</div>
 <CoursePerformance records={savedRaces} />
 <ContextReferenceResults records={savedRaces} />
 {resultEntryMode && (
@@ -3553,7 +3573,17 @@ export default function JRAPredictionTool() {
             市場補正は自動で有効です（現在のレースはオッズ・人気データが {marketStatus.ok}/{marketStatus.total}頭にそろっています）
           </div>
         )}
-        {!oddsOn && !marketStatus.available && marketStatus.ok > 0 && (
+        {marketStatus.dummyOdds?.isDummyRace && (
+          <div className="rounded border border-amber-200 bg-amber-50 px-2 py-1.5 text-[11px] font-bold text-amber-700">
+            ⚠ ダミーオッズを検出しました。オッズは欠損扱いにし、人気のみ使用します（人気 {marketStatus.popularityOk}/{marketStatus.total}頭）
+          </div>
+        )}
+        {!oddsOn && !marketStatus.available && marketStatus.popularityAvailable && !marketStatus.dummyOdds?.isDummyRace && (
+          <div className="rounded border border-emerald-200 bg-emerald-50 px-2 py-1.5 text-[11px] font-bold text-emerald-700">
+            人気補正は自動で有効です（人気データ {marketStatus.popularityOk}/{marketStatus.total}頭。オッズ加点・市場ブレンドは実オッズがある場合だけ使います）
+          </div>
+        )}
+        {!oddsOn && !marketStatus.available && !marketStatus.popularityAvailable && marketStatus.ok > 0 && (
           <div className="rounded border border-amber-200 bg-amber-50 px-2 py-1.5 text-[11px] font-bold text-amber-700">
             ⚠ オッズ・人気データが {marketStatus.ok}/{marketStatus.total}頭のみのため市場補正は無効です（半数以上そろうと自動で有効になります）
           </div>

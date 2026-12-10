@@ -1,5 +1,6 @@
 // @ts-nocheck
 import {selectionOrder,isSelectionMethod} from "./selection";
+import {validPopularity} from "./marketSnapshot";
 // Pure migration, immutable forecast and replay logic. No UI or storage side effects.
 export const MODEL_VERSION = '3.13.1';
 export const strictNumber = value => {
@@ -64,6 +65,7 @@ export const freezePrediction = (race,provenance=(race.scheduledStart && Date.pa
   // 予想保存時の信頼度を予想と一緒に固定する（検証用の記録。予想の計算・点数・印には影響しない）。
   // 旧記録(legacy-unverified)には現在の値を埋めない。値がない記録は「当時の記録なし」として扱う。
   if(provenance!=='legacy-unverified' && race.confidenceSnapshot) snapshot.confidenceSnapshot=clone(race.confidenceSnapshot);
+  if(provenance!=='legacy-unverified' && race.shadowRecord) snapshot.shadowRecord=clone(race.shadowRecord);
   if(provenance!=='legacy-unverified' && race.contextReference?.active) snapshot.contextReference=clone(race.contextReference);
   return snapshot;
 };
@@ -118,7 +120,7 @@ export const replayLearning = (input,initial,learn) => {
   const races=migrateRaces(input);let next={...initial};const history=[];const ledger=new Map();
   const sorted=[...races].filter(r=>eligibleRace(r)&&r.learningEnabledAtResult!==false&&r.learningOn!==false).sort((a,b)=>String(a.predictionSnapshot?.capturedAt||a.savedAt).localeCompare(String(b.predictionSnapshot?.capturedAt||b.savedAt))||a.id.localeCompare(b.id));
   for(const r of sorted){
-    const order=resultNumbers(r);const predHorses=predictionHorses(r);const marketOk=predHorses.filter(h=>strictNumber(h.odds)!==null&&strictNumber(h.ninki)!==null).length;const effectiveOddsOn=!!r.oddsOn||(predHorses.length>0&&marketOk>=Math.max(1,Math.floor(predHorses.length/2)));const hs=predHorses.map(raw=>{const h=cleanHorse(raw);return {...h,finish:order.includes(String(h.umaban))?String(order.indexOf(String(h.umaban))+1):'',_oddsOn:effectiveOddsOn};});
+    const order=resultNumbers(r);const predHorses=predictionHorses(r);const popularityOk=predHorses.filter(h=>validPopularity(h.ninki)!==null).length;const effectiveOddsOn=!!r.oddsOn||(predHorses.length>0&&popularityOk>=Math.max(1,Math.floor(predHorses.length/2)));const hs=predHorses.map(raw=>{const h=cleanHorse(raw);return {...h,finish:order.includes(String(h.umaban))?String(order.indexOf(String(h.umaban))+1):'',_oddsOn:effectiveOddsOn};});
     const before={...next};const res=learn(hs,r.paceType||'M',next);next=res.next;
     const entry={raceId:r.id,title:r.title,at:r.completedAt||r.savedAt,resultOrder:order.join('-'),modelVersion:MODEL_VERSION,before,after:{...next},changes:res.changes};
     history.push(entry);ledger.set(r.id,entry);
