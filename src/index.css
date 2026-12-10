@@ -142,6 +142,11 @@ body { background: #241d3f; color: #f2ecff; }
 .app-rnum-tab { flex: 0 0 auto; min-width: 54px; min-height: 44px; padding: 8px 6px; border-radius: 10px; font-size: 13px; font-weight: 800; font-family: "DotGothic16", "M PLUS Rounded 1c", sans-serif; }
 .app-rnum-tab:disabled { opacity: .38; }
 .app-rnum-dot { display: block; font-size: 7px; line-height: 1.2; color: #e4572e; }
+.app-rnum-shobu { display: block; font-size: 11px; line-height: 1.2; }
+.shobu-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
+.shobu-badge, .shobu-chip { display: inline-block; border-radius: 8px; font-family: "DotGothic16", "M PLUS Rounded 1c", sans-serif; font-weight: 800; white-space: nowrap; }
+.shobu-badge { padding: 5px 12px; font-size: 15px; }
+.shobu-chip { padding: 3px 8px; font-size: 11px; }
 .app-race-nav-note { margin-top: 6px; font-size: 11px; line-height: 1.6; }
 .app-archive-filters { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px; }
 .app-archive-filters select { display: block; width: 100%; min-height: 44px; margin-top: 6px; border-radius: 8px; padding: 8px; }
@@ -175,6 +180,8 @@ body { background: #241d3f; color: #f2ecff; }
 .dark-app .app-venue-tab-active, .dark-app .app-rnum-tab-active { background: #7c6cf0; color: #ffffff; }
 .dark-app .app-rnum-tab:disabled { box-shadow: none; }
 .dark-app .app-race-nav-note { color: #c9bdf2; }
+.dark-app .shobu-badge, .dark-app .shobu-chip { border: 2px solid #0e0a1f; background: #e4572e; color: #ffffff; box-shadow: 3px 3px 0 rgba(8,5,20,.5); }
+.dark-app .shobu-badge-agree { background: #d81b60; }
 .dark-app .app-flow-details { border: 2px solid #0e0a1f; background: #2f2850; }
 
 /* ---------- day (light) theme ---------- */
@@ -213,6 +220,8 @@ body { background: #241d3f; color: #f2ecff; }
 .light-app .app-venue-tab-active, .light-app .app-rnum-tab-active { background: #ffb84d; }
 .light-app .app-rnum-tab:disabled { box-shadow: none; }
 .light-app .app-race-nav-note { color: #7a6650; }
+.light-app .shobu-badge, .light-app .shobu-chip { border: 2px solid #3b2a1a; background: #ff8a3d; color: #3b2a1a; box-shadow: 3px 3px 0 rgba(59,42,26,.8); }
+.light-app .shobu-badge-agree { background: #ff5d8f; color: #ffffff; }
 .light-app .bg-white { background: #fffdf6; }
 .light-app .bg-gray-50, .light-app .bg-slate-50 { background-color: #fdf6e0 !important; }
 .light-app .bg-gray-100, .light-app .bg-slate-100 { background-color: #f7ead0 !important; }
