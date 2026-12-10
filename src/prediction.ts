@@ -77,7 +77,7 @@ const scoreCommentText = (raw = "") => {
   return Math.round(clamp(score, 25, 95));
 };
 
-export function computeHorses({horses,weights,agariBonus,surface,distance,oddsOn,oddsStrength,paceType,learningOn,learned,experimentalOn=false}){
+export function computeHorses({horses,weights,agariBonus,surface,distance,oddsOn,oddsStrength,paceType,learningOn,learned,experimentalOn=false,materialAdj=null}){
     // 先に全馬を数値化し、レース内の相対評価も使えるようにする
     const parsed = horses.map((h) => ({
       ...h,
@@ -205,6 +205,11 @@ export function computeHorses({horses,weights,agariBonus,surface,distance,oddsOn
         }
       }
 
+      // 2026-12-10第二弾検証: pace補正は0.5倍が前半・後半とも改善した
+      // (小改善コンボ: スワップ閾値5・コメント1.5倍・pace0.5倍で
+      // 前半スコア132.0→138.3、後半102.7→106.0)。
+      paceAdj *= 0.5;
+
       // 欠損が多い馬の過大評価を抑える信頼度補正
       const coreKnown = [h._best, h._avg5, h._dist, h._course].filter((v) => v !== null).length;
       const recentKnown = [h._r1, h._r2, h._r3].filter((v) => v !== null).length;
@@ -266,9 +271,15 @@ export function computeHorses({horses,weights,agariBonus,surface,distance,oddsOn
         : -3.0;
 
       // 誤コメントの影響を増幅しないよう、学習済み係数にも実効上限を設ける。
-      const contextAdj = clamp(trainingAdj + commentAdj + styleAdj + groundAdj + classAdj + jockeyAdj + gateAdj + pedigreeAdj + conditionAdj + detailDistanceAdj + detailCourseAdj + detailGroundAdj + bodyAdj + surfaceSwitchAdj, -15, 15);
+      // コメント補正は第二弾検証の小改善コンボで1.5倍(クランプ±15は維持)。
+      const contextAdj = clamp(trainingAdj + commentAdj * 1.5 + styleAdj + groundAdj + classAdj + jockeyAdj + gateAdj + pedigreeAdj + conditionAdj + detailDistanceAdj + detailCourseAdj + detailGroundAdj + bodyAdj + surfaceSwitchAdj, -15, 15);
 
-      const finalScore = score !== null ? score + oddsBonus + contextAdj : null;
+      // 材料集計補正(materialStats.ts)。保存済み結果から対象日より前だけを
+      // 集計した馬の過去成績・斤量相対・枠・騎手の加点。材料がなければ0。
+      const material = materialAdj?.get?.(String(h.id ?? h.umaban)) || null;
+      const materialTotal = score !== null && material ? Number(material.total) || 0 : 0;
+
+      const finalScore = score !== null ? score + oddsBonus + contextAdj + materialTotal : null;
       const selectionScore = finalScore !== null ? finalScore + marketSafetyAdj : null;
       return {
         ...h,
@@ -287,6 +298,8 @@ export function computeHorses({horses,weights,agariBonus,surface,distance,oddsOn
         _commentAdj: commentAdj,
         _contextAdj: contextAdj,
         _marketSafetyAdj: marketSafetyAdj,
+        _materialAdj: materialTotal,
+        _materialDetail: material,
         _selectionScore: selectionScore,
         _finalScore: finalScore,
       };
@@ -329,8 +342,9 @@ export function rankHorses(computed,{surface,oddsOn,experimentalOn=false,running
       if(leaderPop!==null && leaderPop>=4 && popularChallenger){
         const margin=winScore(leader)-winScore(popularChallenger);
         // 10/4検証: 人気薄AI1位と1〜3人気のAI2〜3位が僅差なら、逆張りに十分な根拠がないと判断。
-        // 1.5点以上の明確な優位がある時は従来どおり人気薄◎を許容する。
-        if(margin < 1.5){
+        // 2026-12-10第二弾検証で閾値1.5→5が前半・後半とも改善したため5点に拡大。
+        // 5点以上の明確な優位がある時は従来どおり人気薄◎を許容する。
+        if(margin < 5){
           winSorted=[popularChallenger,...winSorted.filter((h:any)=>h.id!==popularChallenger.id)];
         }
       }
@@ -369,11 +383,56 @@ export function rankHorses(computed,{surface,oddsOn,experimentalOn=false,running
     const selected=[...winSorted.slice(0,3),...support];
     const selectionOrder=[...selected,...winSorted.filter(h=>!selected.some(s=>s.id===h.id))];
     const selectionRank=new Map(selectionOrder.map((h,i)=>[h.id,i+1]));
+
+    // 市場ブレンドで◎を選ぶ(2026-12-10第二弾検証)。
+    // モデル勝率=softmax(finalScore/8)と市場勝率=正規化1/オッズを50:50で混ぜ、
+    // 最大の馬を◎にする。○▲☆等の残りの印は現行方式のまま(印全体を
+    // ブレンド順にすると全捕捉が微減したため)。人気あり前半156Rで
+    // ◎1着28.8→32.1%・単勝回収94.6→120.1%、後半47Rで19.1→27.7%・47.9→66.8%、
+    // 12/5・6朝オッズ61Rでも24.6→26.2%と3つの切り口で同方向に改善。
+    // オッズが評価対象馬の半数未満しかないレースでは現行挙動のまま。
+    // 発走後取得のオッズは読み込み側(jraMarket)で反映されない前提。
+    const BLEND_T=8, BLEND_ALPHA=0.5;
+    const blendProb=new Map(), modelProb=new Map(), marketProb=new Map();
+    let blendApplied=false, blendWinner=null, blendChanged=false;
+    const scoredHorses=withScore.filter((h:any)=>h._finalScore!==null && h._finalScore!==undefined);
+    const withOdds=scoredHorses.filter((h:any)=>{ const o=num(h.odds); return o!==null && o>1; });
+    if(scoredHorses.length>=2 && withOdds.length>=Math.floor(scoredHorses.length/2)){
+      const mx=Math.max(...scoredHorses.map((h:any)=>h._finalScore));
+      const exps=scoredHorses.map((h:any)=>Math.exp((h._finalScore-mx)/BLEND_T));
+      const se=exps.reduce((a,b)=>a+b,0);
+      const inv=scoredHorses.map((h:any)=>{ const o=num(h.odds); return o!==null && o>1 ? 1/o : 0; });
+      const si=inv.reduce((a,b)=>a+b,0);
+      scoredHorses.forEach((h:any,i:number)=>{
+        const mp=se?exps[i]/se:0, kp=si?inv[i]/si:0;
+        modelProb.set(h.id,mp); marketProb.set(h.id,kp);
+        blendProb.set(h.id,(1-BLEND_ALPHA)*mp+BLEND_ALPHA*kp);
+      });
+      blendApplied=true;
+      blendWinner=scoredHorses.reduce((best:any,h:any)=>best===null||blendProb.get(h.id)>blendProb.get(best.id)?h:best,null);
+      blendChanged=!!blendWinner && winSorted.length>0 && blendWinner.id!==winSorted[0].id;
+    }
+    const markOf=(h:any)=>{
+      const idx=rankMap.get(h.id);
+      if(idx===0) return "◎"; if(idx===1) return "○"; if(idx===2) return "▲";
+      return supportMark.get(h.id)||"";
+    };
     return computed.map((h:any)=>{
       const idx=rankMap.get(h.id);
-      let autoMark="";
-      if(idx===0) autoMark="◎"; else if(idx===1) autoMark="○"; else if(idx===2) autoMark="▲"; else autoMark=supportMark.get(h.id)||"";
-      return {...h,_rank:idx!==undefined?idx+1:null,_selectionMethod:SELECTION_METHOD,_selectionRank:selectionRank.get(h.id)??null,_autoMark:autoMark,_supportRescue:supportScore(h),_winScore:winScore(h)};
+      let autoMark=markOf(h);
+      let rank=idx!==undefined?idx+1:null;
+      let selRank=selectionRank.get(h.id)??null;
+      // ブレンドで◎が変わる場合は、モデル単独の◎と印・順位を入れ替える。
+      // 印の頭数と相手選定は変えない。
+      if(blendChanged && blendWinner && winSorted.length){
+        const leader=winSorted[0];
+        if(h.id===blendWinner.id){ autoMark="◎"; rank=1; selRank=selectionRank.get(leader.id)??selRank; }
+        else if(h.id===leader.id){ autoMark=markOf(blendWinner); rank=(rankMap.get(blendWinner.id)??0)+1; selRank=selectionRank.get(blendWinner.id)??selRank; }
+      }
+      return {...h,_rank:rank,_selectionMethod:SELECTION_METHOD,_selectionRank:selRank,_autoMark:autoMark,_supportRescue:supportScore(h),_winScore:winScore(h),
+        _modelProb:modelProb.get(h.id)??null,_marketProb:marketProb.get(h.id)??null,_blendProb:blendProb.get(h.id)??null,
+        _blendApplied:blendApplied,_blendChanged:blendChanged && !!blendWinner && h.id===blendWinner.id,
+        _blendModelHonmei:blendChanged && winSorted.length?{umaban:String(winSorted[0].umaban),name:winSorted[0].name||""}:null};
     });
 
 }

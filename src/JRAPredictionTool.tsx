@@ -13,6 +13,7 @@ import { validateSourceBundle, validateSourceCollection, sourceRaceKey } from ".
 import { validateResultCollection, planResultImport } from "./resultIngestion";
 import { learnFromRace } from "./learning";
 import { computeHorses,rankHorses,marketDataStatus,DEFAULT_WEIGHTS,migrateWeights } from "./prediction";
+import { buildMaterialIndex, materialAdjustments } from "./materialStats";
 import { MODEL_VERSION, strictNumber, parseBodyDelta, cleanHorse, migrateRaces, predictionHorses, predictionOrder, predictionFavorite, actualHorses, resultNumbers, reviewOf, eligibleRace, replayLearning, freezePrediction, eventKey, evaluateRecords, midPercentile, confidenceAssessment } from "./integrity";
 
 // ---- JRA公式に合わせた8枠カラー / 枠割り ----
@@ -2374,7 +2375,12 @@ export default function JRAPredictionTool() {
   const marketStatus = useMemo(()=>marketDataStatus(horses),[horses]);
   const effOddsOn = oddsOn || marketStatus.available;
 
-  const computed = useMemo(()=>computeHorses({horses,weights,agariBonus,surface,distance,oddsOn,oddsStrength,paceType,learningOn,learned,experimentalOn}),[horses,weights,agariBonus,surface,distance,oddsOn,oddsStrength,paceType,learningOn,learned,experimentalOn]);
+  // 材料集計(馬の過去成績・斤量相対・枠・騎手)。保存済み結果から対象日より
+  // 前だけを集計する。インデックスは保存データ変更時に一度だけ作り直し、
+  // 日付ごとの集計は materialStats 側でキャッシュされる。
+  const materialIndex = useMemo(()=>buildMaterialIndex(savedRaces),[savedRaces]);
+  const materialAdj = useMemo(()=>materialAdjustments(materialIndex,{raceDate,track,surface},horses),[materialIndex,raceDate,track,surface,horses]);
+  const computed = useMemo(()=>computeHorses({horses,weights,agariBonus,surface,distance,oddsOn,oddsStrength,paceType,learningOn,learned,experimentalOn,materialAdj}),[horses,weights,agariBonus,surface,distance,oddsOn,oddsStrength,paceType,learningOn,learned,experimentalOn,materialAdj]);
   const runningTrendRace={raceDate,scheduledStart,track,surface,distance,going,paceType};
   const runningTrendReport=useMemo(()=>prepareRunningTrend(computed,runningTrendRace,runningTrend,runningTrendOn),[computed,raceDate,scheduledStart,track,surface,distance,going,paceType,runningTrend,runningTrendOn]);
   const baselineRanked=useMemo(()=>rankHorses(computed,{surface,oddsOn,experimentalOn}),[computed,surface,oddsOn,experimentalOn]);
@@ -2598,7 +2604,7 @@ export default function JRAPredictionTool() {
     try {
       const snap = race?.predictionSnapshot;
       if (!snap?.horses?.length || !snap.settings?.weights) return null;
-      const baseArgs:any = { horses: snap.horses, weights: snap.settings.weights, agariBonus: race.agariBonus, surface: race.surface, distance: race.distance, oddsOn: snap.settings.oddsOn, oddsStrength: race.oddsStrength, paceType: snap.settings.paceType, learned: snap.learned || {}, experimentalOn: !!snap.settings.experimentalOn };
+      const baseArgs:any = { horses: snap.horses, weights: snap.settings.weights, agariBonus: race.agariBonus, surface: race.surface, distance: race.distance, oddsOn: snap.settings.oddsOn, oddsStrength: race.oddsStrength, paceType: snap.settings.paceType, learned: snap.learned || {}, experimentalOn: !!snap.settings.experimentalOn, materialAdj: materialAdjustments(materialIndex,race,snap.horses) };
       const favoriteOf = (learningOn:boolean) => {
         const c = computeHorses({ ...baseArgs, learningOn });
         const r = rankHorses(c, { surface: race.surface, oddsOn: snap.settings.oddsOn, experimentalOn: !!snap.settings.experimentalOn });
@@ -2717,7 +2723,7 @@ export default function JRAPredictionTool() {
         const r=bundle.race;
         const inputHorses=applyMarketToHorses(r.horses.map(h=>autoCompleteHorseFactors({...cleanHorse(h),id:crypto.randomUUID(),finish:'',mark:h.entryStatus==='取消'?'消':'',_sourceBundle:{acquiredAt:bundle.acquiredAt,sourceIds:bundle.sourceIds}},r)),latestMarketEntry(marketHistory,r));
         const effectiveWeights=weightsMigrated?weights:migrateWeights(weights);if(!weightsMigrated){setWeights(effectiveWeights);setWeightsMigrated(true);}const settings={...r,weights:effectiveWeights,agariBonus,oddsOn,oddsStrength,learningOn,learned,experimentalOn,decayScale};
-        const batchComputed=computeHorses({...settings,horses:inputHorses});
+        const batchComputed=computeHorses({...settings,horses:inputHorses,materialAdj:materialAdjustments(materialIndex,r,inputHorses)});
         const batchTrend=prepareRunningTrend(batchComputed,r,runningTrend,runningTrendOn);
         const batchRanked=rankHorses(batchTrend.horses,{...settings,runningTrendEnabled:batchTrend.applied});
         const quality=calculateDataQuality(batchRanked,oddsOn);
@@ -3251,7 +3257,8 @@ export default function JRAPredictionTool() {
         <div className="text-xs leading-relaxed">※不足項目は「不足項目を補完」で中立値（適性50・馬体増減0）を自動入力できます。実データがある項目は上書きしません。</div>
         <div className="mt-1 text-xs leading-relaxed">※総合指数 = タイム4軸 ＋ 近走トレンド ＋ スタート/追走/上がり ＋ 展開・調教・馬場・クラス・騎手・枠・馬体重・血統・状態補正
         {surface === "芝" && agariBonus ? " ＋ 上がり補正" : ""}
-        {effOddsOn ? ` ＋ 市場人気補正（低オッズを弱く加点・上限あり）${oddsOn ? "" : "※オッズ・人気データが半数以上そろっているため自動で有効"}` : ""}。</div>
+        {effOddsOn ? ` ＋ 市場人気補正（低オッズを弱く加点・上限あり）${oddsOn ? "" : "※オッズ・人気データが半数以上そろっているため自動で有効"}` : ""} ＋ 材料集計補正（保存済み結果から対象日より前だけを集計した、馬の過去3着内率・斤量の相対・会場×馬場×枠の成績・騎手勝率）。</div>
+        <div className="mt-1 text-xs leading-relaxed">◎は、オッズが半数以上の馬にそろうレースではモデル勝率とオッズから逆算した市場勝率を半々に混ぜた「市場ブレンド」で選びます（○▲☆は従来方式）。</div>
         <div className="mt-1 text-xs leading-relaxed">「未」は全体最高から自動推定した参考値です。解析後は「レースを保存」、レース終了後は「保存済みレース」から結果を入力します。</div>
       </FoldSection>
 </main>}
@@ -3276,7 +3283,7 @@ export default function JRAPredictionTool() {
           <div className="mt-1 text-xs font-bold">{dataQuality.label}</div><div className="mt-1 text-[10px] text-gray-500">{dataQuality.issues.length?dataQuality.issues.join("・"):"主要データが揃っています"}</div>
         </div>
       </div>
-<div className="app-empty mx-3 mt-3"><h2>今回の印 {ranked.filter(h=>h._autoMark && h.mark!=="消").length}頭</h2><p>{selectionOrder(ranked).filter(h=>h._autoMark).map(h=>`${h._autoMark} ${h.umaban} ${h.name}`).join(' ／ ')||'評価待ち'}</p><p>上位3頭を維持し、相手は出走頭数に応じて追加します（8頭以下5頭・9〜12頭6頭・13〜16頭7頭・17頭以上8頭）。</p></div>
+<div className="app-empty mx-3 mt-3"><h2>今回の印 {ranked.filter(h=>h._autoMark && h.mark!=="消").length}頭</h2><p>{selectionOrder(ranked).filter(h=>h._autoMark).map(h=>`${h._autoMark} ${h.umaban} ${h.name}`).join(' ／ ')||'評価待ち'}</p><p>上位3頭を維持し、相手は出走頭数に応じて追加します（8頭以下5頭・9〜12頭6頭・13〜16頭7頭・17頭以上8頭）。</p>{(()=>{const honmei=ranked.find(h=>h._autoMark==="◎"&&h.mark!=="消");if(!honmei?._blendApplied)return null;return <p>◎は市場ブレンド（モデル勝率とオッズ勝率を半々）で選定{honmei._blendProb!=null?`・ブレンド勝率${(honmei._blendProb*100).toFixed(1)}%`:""}{honmei._blendChanged&&honmei._blendModelHonmei?`。モデル単独の◎は${honmei._blendModelHonmei.umaban} ${honmei._blendModelHonmei.name}`:""}。</p>;})()}</div>
 <RunningTrendPanel file={runningTrend} report={runningTrendReport} enabled={runningTrendOn} onToggle={setRunningTrendOn} onImport={importRunningTrend} message={runningTrendMessage} ranked={ranked} baseline={baselineRanked} />
 <ContextReferencePanel key={`${raceDate}|${track}|${raceNumber}`} value={contextReference} />
 {activeSavedRaceId && (()=>{const r=savedRaces.find(x=>x.id===activeSavedRaceId);return r?<div className="mx-3 mt-3 rounded-lg border border-indigo-500 p-3 text-xs"><div className="font-bold">保存した予想（回顧・成績の基準）</div><div className="mt-1">{predictionOrder(r).filter(h=>h.mark).map(h=>`${h.mark}${h.umaban} ${h.name}`).join(" ／ ")}</div><div className="mt-1">以下の全頭評価は現行方式による参考再評価です。結果登録で保存予想を上書きしません。</div><button onClick={correctRaceIdentity} className="mt-2 rounded bg-indigo-700 p-2">入力中の開催日・Rで開催情報を訂正</button></div>:null;})()}
@@ -3306,7 +3313,7 @@ export default function JRAPredictionTool() {
             <p className="mb-2 text-xs text-slate-500 sm:hidden">調教・コメントなどの詳細は「全頭評価・入力を確認」へ</p>
             <div className="overflow-x-auto">
               <table className="w-full min-w-[680px] text-xs"><thead><tr className="bg-indigo-50 text-indigo-800"><th className="p-2">印</th><th>馬番</th><th className="text-left">馬名</th><th>総合</th><th>調教</th><th>コメント</th><th>人気</th><th>オッズ</th><th>期待値</th></tr></thead>
-              <tbody>{raceAnalytics.marked.map((h)=><tr key={`marked-${h.id}`} className="border-t border-gray-100"><td className="p-2 text-center text-lg font-black">{h._displayMark}</td><td className="text-center font-bold">{h.umaban}</td><td className="font-bold">{h.name}<span className="ml-1 text-[9px] text-amber-600">{h._evaluationStatus!=="指数評価"?h._evaluationStatus:""}</span></td><td className="text-center font-black">{(h._selectionScore ?? h._finalScore)?.toFixed(1) ?? "-"}</td><td className="text-center">{h._trainingScore ?? "-"}</td><td className="text-center">{h._commentScore ?? "-"}</td><td className="text-center">{h.ninki || "-"}</td><td className="text-center">{h.odds || "-"}</td><td className="text-center font-bold">{h._valueScore}</td></tr>)}</tbody></table>
+              <tbody>{raceAnalytics.marked.map((h)=><tr key={`marked-${h.id}`} className="border-t border-gray-100"><td className="p-2 text-center text-lg font-black">{h._displayMark}</td><td className="text-center font-bold">{h.umaban}</td><td className="font-bold">{h.name}<span className="ml-1 text-[9px] text-amber-600">{h._evaluationStatus!=="指数評価"?h._evaluationStatus:""}</span>{h._materialDetail&&Math.abs(h._materialAdj)>=0.05?<div className="text-[9px] font-normal text-gray-500">材料{h._materialAdj>=0?"+":""}{h._materialAdj.toFixed(1)}（過去{h._materialDetail.horse>=0?"+":""}{h._materialDetail.horse.toFixed(1)}・斤量{h._materialDetail.burden>=0?"+":""}{h._materialDetail.burden.toFixed(1)}・枠{h._materialDetail.gate>=0?"+":""}{h._materialDetail.gate.toFixed(1)}・騎手{h._materialDetail.jockey>=0?"+":""}{h._materialDetail.jockey.toFixed(1)}）</div>:null}</td><td className="text-center font-black">{(h._selectionScore ?? h._finalScore)?.toFixed(1) ?? "-"}</td><td className="text-center">{h._trainingScore ?? "-"}</td><td className="text-center">{h._commentScore ?? "-"}</td><td className="text-center">{h.ninki || "-"}</td><td className="text-center">{h.odds || "-"}</td><td className="text-center font-bold">{h._valueScore}</td></tr>)}</tbody></table>
             </div>
           </div>
           <div className="rounded-xl border border-rose-200 bg-white p-3 shadow-sm">
