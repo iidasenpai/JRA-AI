@@ -8,7 +8,7 @@ import {ContextReferencePanel,ContextReferenceResults} from './ContextReferenceP
 import CoursePerformance from "./CoursePerformance";
 import { parseNetkeibaTraining, parseNetkeibaComments, fallbackSourceLabel } from "./netkeibaFallback";
 import { useState, useEffect, useMemo, useCallback, useRef } from "react";
-import { planBulkSave } from "./bulkSave";
+import { planBulkSave, planBulkUpdate } from "./bulkSave";
 import { validateSourceBundle, validateSourceCollection, sourceRaceKey } from "./sourceIngestion";
 import { validateResultCollection, planResultImport } from "./resultIngestion";
 import { learnFromRace } from "./learning";
@@ -405,7 +405,7 @@ export default function JRAPredictionTool() {
   const importMarketFile=()=>{
     const input=document.createElement('input');input.type='file';input.accept='.json,application/json';
     input.onchange=async()=>{if(!input.files?.[0]||marketImportLock.current||!marketReady)return;marketImportLock.current=true;
-      try{const data=JSON.parse(await input.files[0].text());const references=[...sourceCollection.map((b:any)=>b.race),...(raceDate&&raceNumber&&horses.length?[{raceDate,track,raceNumber,scheduledStart,horses}]:[])];const result=importMarketCollection(marketHistory,data,savedRaces,Date.now(),references);const next=result.history;if(next.length!==marketHistory.length)await window.storage.set('jra-market-history',JSON.stringify(next));setMarketHistory(next);const currentEntry=latestMarketEntry(next,{raceDate,track,raceNumber,scheduledStart});if(currentEntry&&horses.length)setHorses((prev:any[])=>applyMarketToHorses(prev,currentEntry));setMarketMessage(result.report.map(r=>`${r.label}：${r.status==='rejected'?'拒否':r.status==='duplicate'?'保存済み':'追加'} — ${r.reason}`).join('\n')+'\nオッズ・人気は予想計算へ反映します（保存済みの印自体は書き換えません）。');}catch(e){setMarketMessage(e.message||'オッズだけファイルを取り込めませんでした');}finally{marketImportLock.current=false;}};input.click();
+      try{const data=JSON.parse(await input.files[0].text());const references=[...sourceCollection.map((b:any)=>b.race),...(raceDate&&raceNumber&&horses.length?[{raceDate,track,raceNumber,scheduledStart,horses}]:[])];const result=importMarketCollection(marketHistory,data,savedRaces,Date.now(),references);const next=result.history;if(next.length!==marketHistory.length)await window.storage.set('jra-market-history',JSON.stringify(next));setMarketHistory(next);const currentEntry=latestMarketEntry(next,{raceDate,track,raceNumber,scheduledStart});if(currentEntry&&horses.length)setHorses((prev:any[])=>applyMarketToHorses(prev,currentEntry));setMarketMessage(result.report.map(r=>`${r.label}：${r.status==='rejected'?'拒否':r.status==='duplicate'?'保存済み':'追加'} — ${r.reason}`).join('\n')+'\nオッズ・人気は予想計算へ反映します（保存済みの印は自動では書き換えません。反映するには「保存済み予想を一括更新」を押してください）。');}catch(e){setMarketMessage(e.message||'オッズだけファイルを取り込めませんでした');}finally{marketImportLock.current=false;}};input.click();
   };
   const [marketClock,setMarketClock]=useState(Date.now());
   useEffect(()=>{const timer=setInterval(()=>setMarketClock(Date.now()),30000);return()=>clearInterval(timer);},[]);
@@ -2722,6 +2722,23 @@ export default function JRAPredictionTool() {
   };
   const currentRaceSnapshot = (id: string = crypto.randomUUID(), previous: any = {}): any => buildRaceSnapshot({environment:raceEnvironment,raceName,raceDate,raceNumber,scheduledStart,track,surface,distance,going,raceClass,paceType,learningOn,learned,weights,agariBonus,oddsOn,experimentalOn,decayScale,oddsStrength,confidence,dataQuality,flowPrediction,ranked},id,previous);
 
+  // 一括保存・一括更新で共通の計算経路。最新市場データを反映して再計算する。
+  // previous を渡すと id・savedAt・status を保持した更新用スナップショットになる。
+  const computeBundleSnapshot = (bundle, previous: any = null) => {
+    const r=bundle.race;
+    const inputHorses=applyMarketToHorses(r.horses.map(h=>autoCompleteHorseFactors({...cleanHorse(h),id:crypto.randomUUID(),finish:'',mark:h.entryStatus==='取消'?'消':'',_sourceBundle:{acquiredAt:bundle.acquiredAt,sourceIds:bundle.sourceIds}},r)),latestMarketEntry(marketHistory,r));
+    const effectiveWeights=weightsMigrated?weights:migrateWeights(weights);if(!weightsMigrated){setWeights(effectiveWeights);setWeightsMigrated(true);}const settings={...r,weights:effectiveWeights,agariBonus,oddsOn,oddsStrength,learningOn,learned,experimentalOn,decayScale};
+    const batchComputed=computeHorses({...settings,horses:inputHorses,materialAdj:materialAdjustments(materialIndex,r,inputHorses)});
+    const batchTrend=prepareRunningTrend(batchComputed,r,runningTrend,runningTrendOn);
+    const batchRanked=rankHorses(batchTrend.horses,{...settings,runningTrendEnabled:batchTrend.applied});
+    const quality=calculateDataQuality(batchRanked,oddsOn);
+    const snapshot=previous
+      ? buildRaceSnapshot({...settings,ranked:batchRanked,dataQuality:quality,confidence:confidenceAssessment(batchRanked,quality,savedRaces,experimentalOn),flowPrediction:calculateFlowPrediction(batchRanked,r)},previous.id,previous)
+      : buildRaceSnapshot({...settings,ranked:batchRanked,dataQuality:quality,confidence:confidenceAssessment(batchRanked,quality,savedRaces,experimentalOn),flowPrediction:calculateFlowPrediction(batchRanked,r)});
+    snapshot.predictionSnapshot=freezePrediction(snapshot);
+    return snapshot;
+  };
+
   const saveAllSourceRaces = async () => {
     if(!loaded || bulkSaveLock.current)return;
     bulkSaveLock.current=true;setBulkSaving(true);
@@ -2729,18 +2746,7 @@ export default function JRAPredictionTool() {
       const rows=validateSourceCollection({type:'jra-ai-source-collection',version:1,bundles:sourceCollection});
       const plan=planBulkSave(rows,savedRaces,Date.now());
       if(!plan.pending.length){setSourceMessage(`新規保存 0件 ／ 保存済み ${plan.existing}件 ／ 発走済み・日時不明 ${plan.unavailable}件`);return;}
-      const additions=plan.pending.map(bundle=>{
-        const r=bundle.race;
-        const inputHorses=applyMarketToHorses(r.horses.map(h=>autoCompleteHorseFactors({...cleanHorse(h),id:crypto.randomUUID(),finish:'',mark:h.entryStatus==='取消'?'消':'',_sourceBundle:{acquiredAt:bundle.acquiredAt,sourceIds:bundle.sourceIds}},r)),latestMarketEntry(marketHistory,r));
-        const effectiveWeights=weightsMigrated?weights:migrateWeights(weights);if(!weightsMigrated){setWeights(effectiveWeights);setWeightsMigrated(true);}const settings={...r,weights:effectiveWeights,agariBonus,oddsOn,oddsStrength,learningOn,learned,experimentalOn,decayScale};
-        const batchComputed=computeHorses({...settings,horses:inputHorses,materialAdj:materialAdjustments(materialIndex,r,inputHorses)});
-        const batchTrend=prepareRunningTrend(batchComputed,r,runningTrend,runningTrendOn);
-        const batchRanked=rankHorses(batchTrend.horses,{...settings,runningTrendEnabled:batchTrend.applied});
-        const quality=calculateDataQuality(batchRanked,oddsOn);
-        const snapshot=buildRaceSnapshot({...settings,ranked:batchRanked,dataQuality:quality,confidence:confidenceAssessment(batchRanked,quality,savedRaces,experimentalOn),flowPrediction:calculateFlowPrediction(batchRanked,r)});
-        snapshot.predictionSnapshot=freezePrediction(snapshot);
-        return snapshot;
-      });
+      const additions=plan.pending.map(bundle=>computeBundleSnapshot(bundle));
       // Calculation can cross a start time: never persist such a race as a new pre-race prediction.
       const finishedAt=Date.now();
       const ready=additions.filter(r=>Date.parse(r.scheduledStart)>finishedAt);
@@ -2752,6 +2758,42 @@ export default function JRAPredictionTool() {
       setSourceMessage(`一括保存完了：新規 ${ready.length}件 ／ 保存済み ${plan.existing}件 ／ 発走済み・日時不明 ${plan.unavailable+additions.length-ready.length}件。保存済みレースから確認できます。`);
     } catch(e) {
       setSourceMessage(`一括保存できませんでした：${e instanceof Error?e.message:'保存エラー'}。空き容量などを確認して再試行してください。`);
+    } finally {bulkSaveLock.current=false;setBulkSaving(false);}
+  };
+
+  // 保存済み予想の一括更新（2026-12-12追加）。前夜に保存→朝にオッズだけ
+  // 読み込んだ場合、保存スナップショットに市場ブレンド材料が無く🔥表示が
+  // 出ないため、発走前・結果未入力の保存済みレースだけ最新市場データで
+  // 再計算して更新する。旧スナップショットは predictionHistory に残す。
+  const updateSavedSourceRaces = async () => {
+    if(!loaded || bulkSaveLock.current)return;
+    bulkSaveLock.current=true;setBulkSaving(true);
+    try {
+      const rows=validateSourceCollection({type:'jra-ai-source-collection',version:1,bundles:sourceCollection});
+      const plan=planBulkUpdate(rows,savedRaces,Date.now());
+      const updates=new Map();
+      for(const {bundle,saved} of plan.targets){
+        const snapshot=computeBundleSnapshot(bundle,saved);
+        snapshot.predictionHistory=[...(Array.isArray(saved.predictionHistory)?saved.predictionHistory:[]),
+          ...(saved.predictionSnapshot?[{replacedAt:new Date().toISOString(),predictionSnapshot:saved.predictionSnapshot}]:[])];
+        updates.set(saved.id,snapshot);
+      }
+      // Calculation can cross a start time: never update such a race after post.
+      const finishedAt=Date.now();
+      let updated=0, lateSkipped=0;
+      const next=savedRaces.map(race=>{
+        const snapshot=updates.get(race.id);
+        if(!snapshot)return race;
+        if(Date.parse(snapshot.scheduledStart)<=finishedAt){lateSkipped++;return race;}
+        updated++;return snapshot;
+      });
+      if(updated){
+        await window.storage.set('jra-saved-races',JSON.stringify(next));
+        setSavedRaces(next);
+      }
+      setSourceMessage(`一括更新完了：更新 ${updated}件 ／ スキップ 発走済み・日時不明 ${plan.unavailable+lateSkipped}件・結果入力済み ${plan.completed}件・保存なし ${plan.noSaved}件。保存済みレースから確認できます。`);
+    } catch(e) {
+      setSourceMessage(`一括更新できませんでした：${e instanceof Error?e.message:'保存エラー'}。空き容量などを確認して再試行してください。`);
     } finally {bulkSaveLock.current=false;setBulkSaving(false);}
   };
 
@@ -2914,10 +2956,10 @@ export default function JRAPredictionTool() {
 <div className="app-page-heading"><h1>予想データを入力</h1><p>ファイルの読み込み・レース選択・出走馬の編集</p></div>
 <div className="mx-3 mt-3 rounded-lg border border-emerald-700 p-3 text-xs">
         <div className="rounded border border-sky-500 p-3 mb-3">
-          <div className="text-sm font-black mb-1">オッズだけ読み込む</div><p className="text-xs mb-2">朝オッズだけの軽いJSONを読み込み、単勝オッズ・人気を予想計算へ反映します。先に予想ファイルを読み込んでから使ってください。保存済みの印自体は書き換えません。</p><button disabled={!marketReady} onClick={importMarketFile} className="rounded bg-sky-700 px-3 py-2 font-bold">オッズだけファイルを選ぶ</button>
+          <div className="text-sm font-black mb-1">オッズだけ読み込む</div><p className="text-xs mb-2">朝オッズだけの軽いJSONを読み込み、単勝オッズ・人気を予想計算へ反映します。先に予想ファイルを読み込んでから使ってください。保存済みの印は自動では書き換えません（下の「保存済み予想を一括更新」で反映できます）。</p><button disabled={!marketReady} onClick={importMarketFile} className="rounded bg-sky-700 px-3 py-2 font-bold">オッズだけファイルを選ぶ</button>
           <p className="text-xs mt-2">履歴 {marketHistory.length}件 ／ 30分間隔の取得目安：{savedRaces.filter(r=>marketDue(r,marketHistory,marketClock)).map(r=>`${r.track}${r.raceNumber}R`).join('、')||'なし'}</p>
           <FoldSection plain className="mt-2" title="オッズだけ読み込みの詳細・履歴" sub="仕組みの説明と直近の取り込み履歴" defaultOpen={marketHistory.length>0}>
-            <p className="text-xs">単勝オッズ・人気・取得時刻を別保存し、表示中のレース／取得データ／一括保存時の予想計算へ反映します。保存済みレースの印・スナップショットは書き換えません。バックグラウンドでの自動取得はしません。</p>
+            <p className="text-xs">単勝オッズ・人気・取得時刻を別保存し、表示中のレース／取得データ／一括保存時の予想計算へ反映します。保存済みレースの印・スナップショットは自動では書き換えず、「保存済み予想を一括更新」を押したときだけ発走前・結果未入力のレースを更新します。バックグラウンドでの自動取得はしません。</p>
             {marketHistory.length===0 && <p className="text-xs mt-2">取り込み履歴はまだありません。</p>}
             {marketHistory.slice(-5).reverse().map((e,i)=><p key={i} className="text-xs mt-1">{e.raceDate} {e.track}{e.raceNumber}R：{marketReadiness(e)} ／ オッズ {e.snapshot.counts.withOdds}/{e.snapshot.counts.starters}頭 ／ {e.snapshot.capturedAt||'取得時刻不明'}{e.snapshot.issues.length?' ／ '+e.snapshot.issues.join('、'):''}{e.snapshot.missingReason?' ／ '+e.snapshot.missingReason:''}</p>)}
           </FoldSection>
@@ -2932,9 +2974,10 @@ export default function JRAPredictionTool() {
             </select>
           </label>
           <button disabled={bulkSaving} onClick={openSelectedSource} className="rounded bg-emerald-700 px-3 py-2 font-bold">選んだレースを開く</button>
-          <button disabled={!loaded || bulkSaving} onClick={saveAllSourceRaces} className="rounded bg-indigo-600 px-3 py-3 font-bold text-white disabled:opacity-50">{bulkSaving?'一括保存中…':'未保存の全レースを予想・保存'}</button>
+          <button disabled={!loaded || bulkSaving} onClick={saveAllSourceRaces} className="rounded bg-indigo-600 px-3 py-3 font-bold text-white disabled:opacity-50">{bulkSaving?'処理中…':'未保存の全レースを予想・保存'}</button>
+          <button disabled={!loaded || bulkSaving} onClick={updateSavedSourceRaces} className="rounded bg-amber-600 px-3 py-3 font-bold text-white disabled:opacity-50">{bulkSaving?'処理中…':'保存済み予想を一括更新（発走前のみ）'}</button>
           <FoldSection plain className="w-full" title="取得データの注記・取得日時" defaultOpen={false}>
-            <div className="text-xs leading-relaxed">現在の評価設定でまとめて保存します。保存済み・発走済みのレースはスキップします。</div>
+            <div className="text-xs leading-relaxed">現在の評価設定でまとめて保存します。保存済み・発走済みのレースはスキップします。一括更新は、発走前・結果未入力の保存済みレースだけを最新オッズで再計算して更新します（旧予想は履歴に残ります。発走済み・結果入力済みは更新しません）。</div>
             {sourceCollection.find(b=>sourceRaceKey(b)===sourceSelection)?.notes?.map((note,i)=><div key={i} className="mt-1 text-xs leading-relaxed text-amber-300">{note}</div>)}
             <div className="mt-1 text-xs leading-relaxed">取得日時（日本時間）：{new Date(sourceCollection.find(b=>sourceRaceKey(b)===sourceSelection)?.acquiredAt).toLocaleString('ja-JP',{timeZone:'Asia/Tokyo'})}。オッズ・馬体重・馬場は取得時点の情報です。</div>
           </FoldSection>
