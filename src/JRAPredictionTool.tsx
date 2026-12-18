@@ -16,6 +16,7 @@ import { computeHorses,rankHorses,marketDataStatus,DEFAULT_WEIGHTS,migrateWeight
 import { buildMaterialIndex, materialAdjustments } from "./materialStats";
 import { buildShadowRecord, aggregateShadowStats } from "./shadow";
 import { judgeShobuRace, judgeSavedShobuRace } from "./shobuRace";
+import { judgeShadowMarks, judgeSavedShadowMarks, judgeShadowResult } from "./shadowMark";
 import { MODEL_VERSION, strictNumber, parseBodyDelta, cleanHorse, migrateRaces, predictionHorses, predictionOrder, predictionFavorite, actualHorses, resultNumbers, reviewOf, eligibleRace, replayLearning, freezePrediction, eventKey, evaluateRecords, midPercentile, confidenceAssessment } from "./integrity";
 
 // ---- JRA公式に合わせた8枠カラー / 枠割り ----
@@ -2391,6 +2392,8 @@ export default function JRAPredictionTool() {
   const ranked=useMemo(()=>rankHorses(runningTrendReport.horses,{surface,oddsOn,experimentalOn,runningTrendEnabled:runningTrendReport.applied}),[runningTrendReport,surface,oddsOn,experimentalOn]);
   // 勝負レース表示（表示のみ。印・計算には影響しない）。
   const currentShobu=useMemo(()=>judgeShobuRace(ranked),[ranked]);
+  // 影印（検証中）表示（表示のみ。印・計算には影響しない）。
+  const currentShadow=useMemo(()=>judgeShadowMarks(ranked),[ranked]);
   const horseArchive=useMemo(()=>buildHorseArchive(savedRaces),[savedRaces]);
   const contextReference=useMemo(()=>buildContextReference(savedRaces,{raceDate,raceNumber,scheduledStart,track,surface,distance,going,paceType,environment:raceEnvironment},ranked,horseArchive),[savedRaces,horseArchive,raceDate,raceNumber,scheduledStart,track,surface,distance,going,paceType,raceEnvironment,ranked]);
 
@@ -3336,7 +3339,7 @@ export default function JRAPredictionTool() {
           <div className="mt-1 text-xs font-bold">{dataQuality.label}</div><div className="mt-1 text-[10px] text-gray-500">{dataQuality.issues.length?dataQuality.issues.join("・"):"主要データが揃っています"}</div>
         </div>
       </div>
-<div className="app-empty mx-3 mt-3"><h2>今回の印 {ranked.filter(h=>h._autoMark && h.mark!=="消").length}頭</h2><p>{selectionOrder(ranked).filter(h=>h._autoMark).map(h=>`${h._autoMark} ${h.umaban} ${h.name}`).join(' ／ ')||'評価待ち'}</p><p>上位3頭を維持し、相手は出走頭数に応じて追加します（8頭以下5頭・9〜12頭6頭・13〜16頭7頭・17頭以上8頭）。</p>{(()=>{const honmei=ranked.find(h=>h._autoMark==="◎"&&h.mark!=="消");if(!honmei?._blendApplied)return null;return <p>◎は市場ブレンド（モデル勝率とオッズ勝率を半々）で選定{honmei._blendProb!=null?`・ブレンド勝率${(honmei._blendProb*100).toFixed(1)}%`:""}{honmei._blendChanged&&honmei._blendModelHonmei?`。モデル単独の◎は${honmei._blendModelHonmei.umaban} ${honmei._blendModelHonmei.name}`:""}。</p>;})()}{currentShobu&&<p className="shobu-line"><span className={`shobu-badge${currentShobu.gomaAgree?" shobu-badge-agree":""}`}>🔥勝負レース{currentShobu.gomaAgree?"・ごま一致":""}</span><span>◎{currentShobu.honmeiUmaban} {currentShobu.honmeiName} ブレンド勝率{(currentShobu.blendProb*100).toFixed(1)}%・単勝{currentShobu.odds}倍・期待値{currentShobu.ev.toFixed(2)}（条件: 勝率20%以上・期待値1.0以上）{currentShobu.gomaAgree?"・ごま軸と一致":currentShobu.gomaAxisUmaban?`・ごま軸は${currentShobu.gomaAxisUmaban}番`:""}</span></p>}</div>
+<div className="app-empty mx-3 mt-3"><h2>今回の印 {ranked.filter(h=>h._autoMark && h.mark!=="消").length}頭</h2><p>{selectionOrder(ranked).filter(h=>h._autoMark).map(h=>`${h._autoMark} ${h.umaban} ${h.name}`).join(' ／ ')||'評価待ち'}</p><p>上位3頭を維持し、相手は出走頭数に応じて追加します（8頭以下5頭・9〜12頭6頭・13〜16頭7頭・17頭以上8頭）。</p>{(()=>{const honmei=ranked.find(h=>h._autoMark==="◎"&&h.mark!=="消");if(!honmei?._blendApplied)return null;return <p>◎は市場ブレンド（モデル勝率とオッズ勝率を半々）で選定{honmei._blendProb!=null?`・ブレンド勝率${(honmei._blendProb*100).toFixed(1)}%`:""}{honmei._blendChanged&&honmei._blendModelHonmei?`。モデル単独の◎は${honmei._blendModelHonmei.umaban} ${honmei._blendModelHonmei.name}`:""}。</p>;})()}{currentShobu&&<p className="shobu-line"><span className={`shobu-badge${currentShobu.gomaAgree?" shobu-badge-agree":""}`}>🔥勝負レース{currentShobu.gomaAgree?"・ごま一致":""}</span><span>◎{currentShobu.honmeiUmaban} {currentShobu.honmeiName} ブレンド勝率{(currentShobu.blendProb*100).toFixed(1)}%・単勝{currentShobu.odds}倍・期待値{currentShobu.ev.toFixed(2)}（条件: 勝率20%以上・期待値1.0以上）{currentShobu.gomaAgree?"・ごま軸と一致":currentShobu.gomaAxisUmaban?`・ごま軸は${currentShobu.gomaAxisUmaban}番`:""}</span></p>}{currentShadow&&<p className="shadow-mark-line"><span className="shadow-mark-badge">影印（検証中）</span><span>{currentShadow.horses.map(h=>`${h.mark} ${h.umaban} ${h.name}`).join(' ／ ')}（三連複BOX {currentShadow.boxPoints}点{currentShadow.sixthIncluded?'・6位はスコア同等で追加':''}）</span></p>}</div>
 <RunningTrendPanel file={runningTrend} report={runningTrendReport} enabled={runningTrendOn} onToggle={setRunningTrendOn} onImport={importRunningTrend} message={runningTrendMessage} ranked={ranked} baseline={baselineRanked} />
 <ContextReferencePanel key={`${raceDate}|${track}|${raceNumber}`} value={contextReference} />
 {activeSavedRaceId && (()=>{const r=savedRaces.find(x=>x.id===activeSavedRaceId);return r?<div className="mx-3 mt-3 rounded-lg border border-indigo-500 p-3 text-xs"><div className="font-bold">保存した予想（回顧・成績の基準）</div><div className="mt-1">{predictionOrder(r).filter(h=>h.mark).map(h=>`${h.mark}${h.umaban} ${h.name}`).join(" ／ ")}</div><div className="mt-1">以下の全頭評価は現行方式による参考再評価です。結果登録で保存予想を上書きしません。</div><button onClick={correctRaceIdentity} className="mt-2 rounded bg-indigo-700 p-2">入力中の開催日・Rで開催情報を訂正</button></div>:null;})()}
@@ -3557,7 +3560,7 @@ export default function JRAPredictionTool() {
                     <div>購入額の記録がないため回収率は計算しません。</div>
                   </details>}
                   {race.integrity?.quarantined && <div className="mt-2 text-xs text-red-500">要確認・学習と成績から除外：{race.integrity.issues.join("／")}</div>}
-                  <div className="mt-1 text-xs text-slate-500">{race.predictionSnapshot?.provenance==='prospective'?'発走前の固定予想':'事前予想の検証対象外'}・◎ {predictionFavorite(race)?.umaban||'なし'}</div>
+                  <div className="mt-1 text-xs text-slate-500">{race.predictionSnapshot?.provenance==='prospective'?'発走前の固定予想':'事前予想の検証対象外'}・◎ {predictionFavorite(race)?.umaban||'なし'}</div>{(()=>{const shadow=judgeSavedShadowMarks(race);if(!shadow)return null;const sr=race.status==="completed"?judgeShadowResult(race):null;return <div className="shadow-mark-line"><span className="shadow-mark-badge">影印（検証中）</span><span>{shadow.horses.map(h=>`${h.mark}${h.umaban}`).join(' ')}（三連複BOX {shadow.boxPoints}点）{sr?sr.hit?`・🎯的中${sr.payout!=null?` ${sr.payout.toLocaleString('ja-JP')}円`:''}`:'・不的中':''}</span></div>;})()}
                   <div className="mt-2 flex flex-wrap gap-2">
                     <button onClick={() => loadSavedRace(race, false)} className="rounded bg-slate-100 px-3 py-1.5 text-[11px] font-bold text-slate-700">保存予想・参考再評価</button>
                     <button onClick={() => loadSavedRace(race, true)} className="rounded bg-purple-700 px-3 py-1.5 text-[11px] font-bold text-white">{race.status === "completed" ? "結果を修正" : "結果を入力"}</button>
