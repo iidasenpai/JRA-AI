@@ -97,3 +97,48 @@ export function judgeShadowResult(race: any): ShadowResult | null {
   }
   return { hit, payout, resultOrder: order };
 }
+
+// 芝短距離・重馬場の逃先ボーナス影記録（2026-12-26承認）。
+// 背景（芝73R検証）: 短距離19Rは◎勝21%・3着内37%と弱く、重9Rは
+// 捕捉48%。逃先+2の再順位付けで短距離◎勝4→6/19、重の捕捉13→15/27。
+// 標本が小さいため本採用せず、表示専用の影として前向きに記録する。
+// 印ロジック・係数・保存済み予想には一切影響しない。
+export interface TurfFrontShadow {
+  applicable: boolean;
+  reason: string; // 芝短距離 / 芝・重
+  horses: { umaban: string; name: string }[]; // ボーナス後上位5頭
+  changed: boolean; // 現行上位5頭と顔ぶれが変わるか
+}
+
+export function judgeTurfFrontShadow(
+  race: { surface?: string; distance?: string | number; going?: string },
+  horses: any[]
+): TurfFrontShadow | null {
+  if (!race || race.surface !== "芝") return null;
+  const dist = strictNumber(race.distance as any);
+  const short = dist !== null && dist <= 1400;
+  const heavy = race.going === "重";
+  if (!short && !heavy) return null;
+  const scored = (horses || []).filter(
+    (h) => h && String(h.umaban ?? "") !== "" && strictNumber(h._finalScore) !== null
+  );
+  if (scored.length < 5) return null;
+  const bonus = (h: any) =>
+    (strictNumber(h._finalScore) as number) +
+    (h.runningStyle === "逃" || h.runningStyle === "先" ? 2 : 0);
+  const top5 = [...scored].sort((a, b) => bonus(b) - bonus(a)).slice(0, 5);
+  const current = new Set(
+    selectionOrder(horses || []).slice(0, 5).map((h) => String(h.umaban))
+  );
+  return {
+    applicable: true,
+    reason: short && heavy ? "芝短距離・重" : short ? "芝短距離" : "芝・重",
+    horses: top5.map((h) => ({ umaban: String(h.umaban), name: h.name || "" })),
+    changed: top5.some((h) => !current.has(String(h.umaban))),
+  };
+}
+
+export function judgeSavedTurfFrontShadow(race: any): TurfFrontShadow | null {
+  if (!race) return null;
+  return judgeTurfFrontShadow(race, predictionHorses(race));
+}
